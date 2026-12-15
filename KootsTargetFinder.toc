@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Koot's Target Finder
+## Notes: Type a name, spam-click Find: the closest match is targeted and marked. Clear removes the marker and resets.
+## Author: Kootenay Brown
+## Version: 1.23.3
+## IconTexture: Interface\Icons\Ability_Hunter_MarkedForDeath
+## SavedVariables: KootsTargetFinderDB
+
+KootsTargetFinder.lua

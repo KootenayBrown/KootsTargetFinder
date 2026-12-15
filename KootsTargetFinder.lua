@@ -1,0 +1,1134 @@
+-- Koot's Target Finder
+-- Type a name, spam-click Find: the closest match is targeted and gets your
+-- chosen marker. Clear removes the marker and resets everything.
+-- The nearby list shows matches seen on nameplates (information only:
+-- WoW: Forever does not let addons target one specific unit from a list).
+
+local ADDON = "KootsTargetFinder"
+local AUTHOR = "Kootenay Brown"
+local VERSION = C_AddOns.GetAddOnMetadata(ADDON, "Version") or "?"
+
+local MARKER_NAMES = { "Star", "Circle", "Diamond", "Triangle", "Moon", "Square", "Cross", "Skull" }
+local DEFAULT_MARKER = 8 -- Skull
+local MAX_ROWS, ROW_H = 25, 20
+local LIST_TOP = 122   -- rows start below the header and the Name/Guild labels
+local BOTTOM = 34      -- space for the status line
+local INFO_H = 16      -- extra height of your target's row, for its info line
+local MIN_W, MIN_H, MAX_W, MAX_H = 290, 190, 560, 640
+local DEFAULT_W, DEFAULT_H = 290, LIST_TOP + 4 * ROW_H + BOTTOM
+local LOGO = "Interface\\AddOns\\KootsTargetFinder\\Logo"
+local GOLD = { 0.90, 0.72, 0.30 }      -- borders, title, labels
+local BG = { 0.07, 0.09, 0.13, 0.94 }  -- dark slate panel
+local MAX_RECENT = 5
+-- Found sounds, cycled with the speaker button. Sounds this client lacks are skipped.
+local SOUNDS = {}
+for _, s in ipairs({
+    { name = "Raid warning", kit = SOUNDKIT.RAID_WARNING },
+    { name = "Ready check", kit = SOUNDKIT.READY_CHECK },
+    { name = "Alarm", kit = SOUNDKIT.ALARM_CLOCK_WARNING_3 },
+}) do
+    if s.kit then SOUNDS[#SOUNDS + 1] = s end
+end
+SOUNDS[#SOUNDS + 1] = { name = "Off" }
+
+local db                         -- saved settings (KootsTargetFinderDB)
+local found = {}                 -- current matches: { unit, name, guild, guid, isPlayer }
+local appliedKey                 -- search already applied (exact flag + text)
+local pendingName                -- search typed during combat, applied after
+local lastFoundGUID              -- last announced match (sound plays once per unit)
+local markedGUID, markedIndex    -- unit Find marked, and with which marker (1-8)
+local plateCount = 0             -- nameplates seen in the last scan
+local infoText = ""              -- mob info for your target, drawn under its row
+
+----------------------------------------------------------------------
+-- Helpers
+----------------------------------------------------------------------
+local function Print(msg)
+    print("|cff6fa8dcKoot's Target Finder:|r " .. msg)
+end
+
+local function Trim(s)
+    return (s or ""):match("^%s*(.-)%s*$")
+end
+
+-- Midnight/Forever may hand addons "secret" values that can't be read
+local function IsSecret(v)
+    return issecretvalue and issecretvalue(v)
+end
+
+local function MarkerTexture(n)
+    if n and n >= 1 and n <= 8 then return "Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. n end
+    return "Interface\\Buttons\\UI-GroupLoot-Pass-Up" -- None
+end
+
+local function MarkerName(n)
+    return (n and n > 0) and MARKER_NAMES[n] or "None"
+end
+
+local function TargetGUID()
+    local g = UnitGUID("target")
+    if g and not IsSecret(g) then return g end
+end
+
+----------------------------------------------------------------------
+-- Window
+----------------------------------------------------------------------
+local f = CreateFrame("Frame", "KootsTargetFinderFrame", UIParent, "BackdropTemplate")
+f:SetSize(DEFAULT_W, DEFAULT_H)
+f:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
+f:SetClampedToScreen(true)
+f:SetMovable(true)
+f:EnableMouse(true)
+f:RegisterForDrag("LeftButton")
+-- Dark slate panel with a thin gold border (built-in textures only)
+local PANEL = { bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 }
+local function StylePanel(frame)
+    frame:SetBackdrop(PANEL)
+    frame:SetBackdropColor(BG[1], BG[2], BG[3], BG[4])
+    frame:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 0.9)
+end
+StylePanel(f)
+
+local function SavePosition()
+    local point, _, relPoint, x, y = f:GetPoint()
+    db.pos = { point, relPoint, x, y }
+end
+
+f:SetScript("OnDragStart", function(self)
+    if db.locked or InCombatLockdown() then return end
+    self:StartMoving()
+end)
+f:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    SavePosition()
+end)
+
+local logo = f:CreateTexture(nil, "ARTWORK")
+logo:SetSize(16, 16)
+logo:SetPoint("TOPLEFT", 9, -7)
+logo:SetTexture(LOGO)
+
+local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+title:SetPoint("LEFT", logo, "RIGHT", 5, 0)
+title:SetText("Koot's Target Finder")
+title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+
+local divider = f:CreateTexture(nil, "ARTWORK")
+divider:SetHeight(1)
+divider:SetPoint("TOPLEFT", 8, -27)
+divider:SetPoint("TOPRIGHT", -8, -27)
+divider:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.5)
+
+local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
+close:SetPoint("TOPRIGHT", -2, -2)
+
+local lockBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+lockBtn:SetSize(54, 18)
+lockBtn:SetPoint("RIGHT", close, "LEFT", 0, 0)
+
+-- Exact: lit gold when on, dim grey when off
+local exactBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
+exactBtn:SetSize(40, 18)
+exactBtn:SetPoint("RIGHT", lockBtn, "LEFT", -4, 0)
+exactBtn:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+exactBtn.text = exactBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+exactBtn.text:SetPoint("CENTER")
+exactBtn.text:SetText("Exact")
+exactBtn:SetHighlightTexture("Interface\\Buttons\\WHITE8x8")
+exactBtn:GetHighlightTexture():SetVertexColor(1, 1, 1, 0.08)
+
+-- Speaker: which sound plays when a match is found
+local soundBtn = CreateFrame("Button", nil, f)
+soundBtn:SetSize(16, 16)
+soundBtn:SetPoint("RIGHT", exactBtn, "LEFT", -5, 0)
+soundBtn.icon = soundBtn:CreateTexture(nil, "ARTWORK")
+soundBtn.icon:SetAllPoints()
+soundBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+
+local edit = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+edit:SetHeight(20)
+edit:SetPoint("TOPLEFT", 18, -32)
+edit:SetPoint("TOPRIGHT", -14, -32)
+edit:SetAutoFocus(false)
+edit:SetTextInsets(0, 22, 0, 0) -- room for the recent-searches button
+
+local recentBtn = CreateFrame("Button", nil, edit, "BackdropTemplate")
+recentBtn:SetSize(20, 18)
+recentBtn:SetPoint("RIGHT", edit, "RIGHT", 2, 0)
+recentBtn:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+recentBtn:SetBackdropColor(0.20, 0.16, 0.06, 1)
+recentBtn:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
+recentBtn.arrow = recentBtn:CreateTexture(nil, "ARTWORK")
+recentBtn.arrow:SetSize(12, 12)
+recentBtn.arrow:SetPoint("CENTER", 0, -1)
+recentBtn.arrow:SetTexture("Interface\\Buttons\\Arrow-Down-Up")
+recentBtn.arrow:SetVertexColor(GOLD[1], GOLD[2], GOLD[3])
+recentBtn:SetHighlightTexture("Interface\\Buttons\\WHITE8x8")
+recentBtn:GetHighlightTexture():SetVertexColor(1, 1, 1, 0.12)
+
+-- Button row: [Find .......] [Clear] [marker]
+-- Find and Clear are secure buttons: targeting and markers are protected
+-- actions, so they run game commands (/target, /tm) from a macro.
+local markerBtn = CreateFrame("Button", nil, f)
+markerBtn:SetSize(24, 24)
+markerBtn:SetPoint("TOPRIGHT", -12, -56)
+markerBtn.icon = markerBtn:CreateTexture(nil, "ARTWORK")
+markerBtn.icon:SetAllPoints()
+markerBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+
+local clearBtn = CreateFrame("Button", "KootsTargetFinderClearButton", f,
+    "SecureActionButtonTemplate,UIPanelButtonTemplate")
+clearBtn:SetSize(56, 24)
+clearBtn:SetPoint("RIGHT", markerBtn, "LEFT", -4, 0)
+clearBtn:SetText("Clear")
+clearBtn:RegisterForClicks("AnyUp", "AnyDown")
+clearBtn:SetAttribute("type", "macro")
+clearBtn:SetAttribute("macrotext", "/cleartarget")
+
+local btn = CreateFrame("Button", "KootsTargetFinderFindButton", f,
+    "SecureActionButtonTemplate,UIPanelButtonTemplate")
+btn:SetHeight(24)
+btn:SetPoint("TOPLEFT", 12, -56)
+btn:SetPoint("RIGHT", clearBtn, "LEFT", -2, 0)
+btn:SetText("Find")
+btn:RegisterForClicks("AnyUp", "AnyDown")
+btn:SetAttribute("type", "macro")
+
+local listHeader = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+listHeader:SetPoint("TOPLEFT", 14, -88)
+listHeader:SetPoint("TOPRIGHT", -14, -88)
+listHeader:SetJustifyH("LEFT")
+listHeader:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+
+local colName = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+colName:SetPoint("TOPLEFT", 16, -(LIST_TOP - 16))
+colName:SetText("Name")
+colName:SetTextColor(0.6, 0.6, 0.6)
+local colGuild = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+colGuild:SetText("Guild")
+colGuild:SetTextColor(0.6, 0.6, 0.6)
+
+-- List rows (display only)
+local rows = {}
+for i = 1, MAX_ROWS do
+    local row = CreateFrame("Frame", nil, f)
+    row:SetHeight(ROW_H)
+    if i == 1 then -- each row hangs under the one above (your target's row is taller)
+        row:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -LIST_TOP)
+        row:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -LIST_TOP)
+    else
+        row:SetPoint("TOPLEFT", rows[i - 1], "BOTTOMLEFT")
+        row:SetPoint("TOPRIGHT", rows[i - 1], "BOTTOMRIGHT")
+    end
+    if i % 2 == 0 then -- faint stripe on every other row
+        local stripe = row:CreateTexture(nil, "BACKGROUND", nil, -1)
+        stripe:SetAllPoints()
+        stripe:SetColorTexture(1, 1, 1, 0.03)
+    end
+    row.sel = row:CreateTexture(nil, "BACKGROUND") -- green bar for your target
+    row.sel:SetAllPoints()
+    row.sel:SetColorTexture(0.2, 0.8, 0.2, 0.22)
+    row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.name:SetPoint("TOPLEFT", 4, -(ROW_H - 12) / 2)
+    row.name:SetJustifyH("LEFT")
+    row.name:SetWordWrap(false)
+    row.guild = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    row.guild:SetPoint("LEFT", row.name, "RIGHT", 6, 0)
+    row.guild:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row.guild:SetJustifyH("LEFT")
+    row.guild:SetWordWrap(false)
+    -- Mob info, shown under the name on your target's row only
+    row.info = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    row.info:SetPoint("TOPLEFT", row.name, "BOTTOMLEFT", 0, -2)
+    row.info:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row.info:SetJustifyH("LEFT")
+    row.info:SetWordWrap(false)
+    row.info:SetTextColor(0.65, 0.8, 0.95)
+    row:Hide()
+    rows[i] = row
+end
+
+local status = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+status:SetPoint("BOTTOMLEFT", 12, 10)
+status:SetPoint("BOTTOMRIGHT", -22, 10)
+status:SetJustifyH("LEFT")
+status:SetWordWrap(false)
+
+local function SetStatus(text, r, g, b, big)
+    status:SetFontObject(big and "GameFontNormalLarge" or "GameFontHighlightSmall")
+    status:SetText(text)
+    status:SetTextColor(r or 1, g or 1, b or 1)
+end
+
+-- Resize grip
+local grip = CreateFrame("Button", nil, f)
+grip:SetSize(16, 16)
+grip:SetPoint("BOTTOMRIGHT", -4, 4)
+grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+
+----------------------------------------------------------------------
+-- Matching
+----------------------------------------------------------------------
+-- Full name. Forever players have a first and last name, but UnitName may
+-- return only the first, so try each name source and keep the longest.
+local function FullName(unit)
+    local ok, first, second = pcall(UnitName, unit)
+    if not ok or not first or IsSecret(first) then return nil end
+    local best = first
+    local function consider(v)
+        if type(v) == "string" and not IsSecret(v) and #v > #best and v:sub(1, #first) == first then
+            best = v
+        end
+    end
+    if UnitIsPlayer(unit) then
+        if type(second) == "string" and not IsSecret(second) and second ~= "" then
+            consider(first .. " " .. second)
+        end
+        local okG, g = pcall(GetUnitName, unit, true)
+        if okG and type(g) == "string" and not IsSecret(g) then consider((g:gsub("%-", " "))) end
+        local okF, fn, fs = pcall(UnitFullName, unit)
+        if okF and type(fn) == "string" and not IsSecret(fn) then
+            consider(fn)
+            if type(fs) == "string" and not IsSecret(fs) and fs ~= "" then consider(fn .. " " .. fs) end
+        end
+    end
+    return best
+end
+
+-- A unit matches when its name contains exactly what was typed
+local function NameMatches(name)
+    local want, have = db.name:lower(), name:lower()
+    if db.exact then return have == want end
+    return have:find(want, 1, true) ~= nil
+end
+
+-- Returns name, guild when the unit matches the current search
+local function UnitMatches(unit)
+    if not db.name or not UnitExists(unit) then return end
+    local name = FullName(unit)
+    if not name or not NameMatches(name) then return end
+    local guild = UnitIsPlayer(unit) and GetGuildInfo(unit) or nil
+    if IsSecret(guild) then guild = nil end
+    return name, guild
+end
+
+----------------------------------------------------------------------
+-- Markers
+-- SetRaidTarget is protected in Midnight/Forever, so markers are placed and
+-- removed with /tm inside the secure Find and Clear macros. /tm toggles: the
+-- same marker on a unit that already has it takes it off. Forever can also
+-- hide a mob's marker from addons, so the addon remembers what Find placed.
+----------------------------------------------------------------------
+local function TargetMarkerIndex()
+    if not UnitExists("target") then return nil end
+    local g = TargetGUID()
+    if UnitIsDead("target") then -- markers come off on death
+        if g and markedGUID == g then markedGUID, markedIndex = nil, nil end
+        return nil
+    end
+    local ok, idx = pcall(GetRaidTargetIndex, "target")
+    if ok and not IsSecret(idx) then
+        if idx and idx > 0 then
+            if g then markedGUID, markedIndex = g, idx end
+            return idx
+        end
+        if g and markedGUID == g then markedGUID, markedIndex = nil, nil end
+        return nil
+    end
+    if g and markedGUID == g then return markedIndex end -- game won't say: use memory
+end
+
+local function UnitHasMarker(unit)
+    if db.marker == 0 or UnitIsDead(unit) then return false end
+    local ok, idx = pcall(GetRaidTargetIndex, unit)
+    return ok and not IsSecret(idx) and idx == db.marker
+end
+
+-- Blizzard's target portrait keeps the marker after the mob dies (WoW sends
+-- no marker update on death). Find that icon once and hide it on dead targets.
+local portraitIcon
+local function FindRaidIcon(frame, depth)
+    if not frame or depth > 6 then return nil end
+    if frame.RaidTargetIcon then return frame.RaidTargetIcon end
+    local ok, kids = pcall(function() return { frame:GetChildren() } end)
+    if not ok then return nil end
+    for _, child in ipairs(kids) do
+        local icon = FindRaidIcon(child, depth + 1)
+        if icon then return icon end
+    end
+end
+local function HideDeadPortraitMarker()
+    if not UnitExists("target") or not UnitIsDead("target") then return end
+    portraitIcon = portraitIcon or FindRaidIcon(TargetFrame, 0)
+    if portraitIcon and portraitIcon:IsShown() then pcall(portraitIcon.Hide, portraitIcon) end
+end
+
+----------------------------------------------------------------------
+-- Find and Clear macros (rebuilt out of combat whenever things change)
+----------------------------------------------------------------------
+-- What Find passes to /target. /target only matches the start of a name
+-- ("Dread" finds Dread Swoop, "swoop" doesn't), so when the list sees a match
+-- whose name doesn't start with the typed text, use its full name instead.
+-- Players: first name, the only name /target matches in Forever.
+local function TargetTerm()
+    local typed = db.name
+    if db.exact or #found == 0 then return typed end
+    local t = typed:lower()
+    for _, m in ipairs(found) do
+        if m.name:lower():sub(1, #t) == t then return typed end
+    end
+    local m = found[1]
+    return m.isPlayer and (m.name:match("^(%S+)") or m.name) or m.name
+end
+
+local function UpdateMacros()
+    if InCombatLockdown() or not db then return end
+    local idx = TargetMarkerIndex()
+
+    -- Find: [take marker off a non-matching old target] /cleartarget /target <term> [/tm marker]
+    if db.name then
+        local macro = "/cleartarget\n" .. (db.exact and "/targetexact " or "/target ") .. TargetTerm()
+        local targetMatches = UnitMatches("target") ~= nil
+        if idx and not targetMatches then
+            macro = "/tm " .. idx .. "\n" .. macro
+        end
+        if db.marker > 0 and not (idx == db.marker and targetMatches) then
+            macro = macro .. "\n/tm [exists] " .. db.marker -- [exists]: no error on a miss
+        end
+        if btn:GetAttribute("macrotext") ~= macro then btn:SetAttribute("macrotext", macro) end
+    elseif btn:GetAttribute("macrotext") then
+        btn:SetAttribute("macrotext", nil)
+    end
+
+    -- Clear: [take the target's marker off] /cleartarget
+    local clear = idx and ("/tm " .. idx .. "\n/cleartarget") or "/cleartarget"
+    if clearBtn:GetAttribute("macrotext") ~= clear then clearBtn:SetAttribute("macrotext", clear) end
+end
+
+----------------------------------------------------------------------
+-- Nearby list
+----------------------------------------------------------------------
+local function VisibleRowCount(withInfo)
+    local n = math.floor((f:GetHeight() - LIST_TOP - BOTTOM - (withInfo and INFO_H or 0)) / ROW_H)
+    return math.max(0, math.min(n, MAX_ROWS))
+end
+
+local function DrawList(plateCount)
+    local targetGUID = TargetGUID()
+    local hasTargetRow = false
+    for _, m in ipairs(found) do
+        if targetGUID and m.guid == targetGUID then hasTargetRow = true end
+    end
+    local showInfo = hasTargetRow and infoText ~= ""
+    local shown = math.min(#found, VisibleRowCount(showInfo))
+    local nameW, anyGuild = 0, false
+    for i = 1, MAX_ROWS do
+        local row, m = rows[i], found[i]
+        if m and i <= shown then
+            local isTarget = targetGUID ~= nil and m.guid == targetGUID
+            local label = m.name
+            local marked = UnitHasMarker(m.unit) or (isTarget and TargetMarkerIndex() == db.marker)
+            if marked and db.marker > 0 then label = label .. " |T" .. MarkerTexture(db.marker) .. ":14|t" end
+            if isTarget then label = label .. " (target)" end
+            -- "near" = within about 28 yards; skipped quietly if the game won't say
+            local okD, near = pcall(CheckInteractDistance, m.unit, 4)
+            if okD and near and not IsSecret(near) then label = label .. " |cff8fd18f(near)|r" end
+            row.name:SetWidth(0) -- unconstrained, so it can be measured
+            row.name:SetText(label)
+            row.name:SetTextColor(isTarget and 0.3 or 1, 1, isTarget and 0.3 or 1)
+            row.sel:SetShown(isTarget)
+            local withInfo = isTarget and showInfo
+            row.info:SetText(withInfo and infoText or "")
+            row.info:SetShown(withInfo)
+            row:SetHeight(withInfo and (ROW_H + INFO_H) or ROW_H)
+            row.guild:SetText(m.guild and ("<" .. m.guild .. ">") or "")
+            if m.guild then anyGuild = true end
+            local fs = row.name
+            nameW = math.max(nameW, fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth())
+            row:Show()
+        else
+            row:Hide()
+        end
+    end
+    -- Name column as wide as the longest name; guilds line up right after it
+    for i = 1, shown do rows[i].name:SetWidth(nameW + 2) end
+    colName:SetShown(shown > 0)
+    colGuild:ClearAllPoints()
+    colGuild:SetPoint("TOPLEFT", f, "TOPLEFT", 12 + 4 + nameW + 2 + 6, -(LIST_TOP - 16))
+    colGuild:SetShown(shown > 0 and anyGuild)
+
+    if not db.name then
+        listHeader:SetText("Nearby: type a search")
+    elseif plateCount == 0 then
+        listHeader:SetText(#found > 0 and "Nameplates off: showing your target only"
+            or "Nameplates off: list shows your target after Find")
+    elseif #found == 0 then
+        listHeader:SetText("Nearby: no matches on nameplates")
+    elseif #found > shown then
+        listHeader:SetText(("Nearby: %d (showing %d, drag corner for more)"):format(#found, shown))
+    else
+        listHeader:SetText(("Nearby: %d (green = your target)"):format(#found))
+    end
+end
+
+-- Sort by name, then by unit ID so same-name units keep their order
+local function ByName(a, b)
+    if a.name ~= b.name then return a.name < b.name end
+    return (a.guid or a.unit) < (b.guid or b.unit)
+end
+
+-- Scan nameplates and your target for matches, redraw, rebuild the macros.
+-- Out of combat only: NPC names are hidden from addons during combat.
+local function Refresh()
+    if not db or InCombatLockdown() then return end
+    wipe(found)
+    plateCount = 0
+    if db.name then
+        local targetGUID = TargetGUID()
+        local hasTarget = false
+        for i = 1, 40 do
+            local unit = "nameplate" .. i
+            if UnitExists(unit) then
+                plateCount = plateCount + 1
+                local name, guild = UnitMatches(unit)
+                if name then
+                    local guid = UnitGUID(unit)
+                    if IsSecret(guid) then guid = nil end
+                    if guid and guid == targetGUID then hasTarget = true end
+                    found[#found + 1] = { unit = unit, name = name, guild = guild, guid = guid,
+                        isPlayer = UnitIsPlayer(unit) }
+                end
+            end
+        end
+        -- Your target always shows when it matches, even with nameplates off
+        if not hasTarget then
+            local name, guild = UnitMatches("target")
+            if name then
+                found[#found + 1] = { unit = "target", name = name, guild = guild, guid = targetGUID,
+                    isPlayer = UnitIsPlayer("target") }
+            end
+        end
+        table.sort(found, ByName)
+    end
+    if f:IsShown() then DrawList(plateCount) end
+    UpdateMacros()
+end
+
+local refreshQueued = false
+local function QueueRefresh()
+    if refreshQueued then return end
+    refreshQueued = true
+    C_Timer.After(0.1, function()
+        refreshQueued = false
+        Refresh()
+    end)
+end
+
+----------------------------------------------------------------------
+-- Mob info line (your current target, out of combat)
+----------------------------------------------------------------------
+local RANKS = { elite = "Elite", rare = "Rare", rareelite = "Rare Elite", worldboss = "Boss" }
+local CASTER_CLASSES = { MAGE = true, PRIEST = true, WARLOCK = true, SHAMAN = true, DRUID = true, EVOKER = true }
+local SKIN_TYPES = { Beast = true, Dragonkin = true }
+
+local function Safe(fn, ...)
+    local ok, v = pcall(fn, ...)
+    if ok and not IsSecret(v) then return v end
+end
+
+-- Dead target: does the game's own tooltip say it can be skinned?
+local function CorpseSkinnable()
+    if not C_TooltipInfo or not UNIT_SKINNABLE_LEATHER then return nil end
+    local ok, data = pcall(C_TooltipInfo.GetUnit, "target")
+    if not ok or not data or not data.lines then return nil end
+    for _, line in ipairs(data.lines) do
+        local t = line.leftText
+        if type(t) == "string" and not IsSecret(t) and t == UNIT_SKINNABLE_LEATHER then return true end
+    end
+    return false
+end
+
+local function UpdateInfo() -- builds infoText for the target's row
+    if InCombatLockdown() then return end -- most of this is hidden in combat
+    if not UnitExists("target") then infoText = "" return end
+    local parts = {}
+    local level = Safe(UnitLevel, "target")
+    if level then parts[#parts + 1] = (level < 0) and "Level ??" or ("Level " .. level) end
+    if UnitIsPlayer("target") then
+        local okC, className = pcall(UnitClass, "target")
+        if okC and className and not IsSecret(className) then parts[#parts + 1] = className end
+        parts[#parts + 1] = "Player"
+    else
+        local rank = RANKS[Safe(UnitClassification, "target") or ""]
+        if rank then parts[#parts + 1] = rank end
+        local ctype = Safe(UnitCreatureType, "target")
+        if ctype then parts[#parts + 1] = ctype end
+        -- Melee or caster: a mana user or a caster class is almost always a caster
+        local okC, _, classFile = pcall(UnitClass, "target")
+        local power = Safe(UnitPowerType, "target")
+        local caster = (power == 0) or (okC and classFile and not IsSecret(classFile) and CASTER_CLASSES[classFile])
+        parts[#parts + 1] = caster and "Caster" or "Melee"
+        if UnitIsDead("target") then
+            local skin = CorpseSkinnable()
+            if skin then parts[#parts + 1] = "Skinnable" end
+        elseif ctype and SKIN_TYPES[ctype] then
+            parts[#parts + 1] = "Possibly skinnable"
+        end
+    end
+    infoText = table.concat(parts, "  ·  ")
+end
+
+----------------------------------------------------------------------
+-- Found flash, sound and recent searches
+----------------------------------------------------------------------
+local flashID = 0
+local function FlashFound()
+    flashID = flashID + 1
+    local id, pulses = flashID, 0
+    local function pulse()
+        if id ~= flashID then return end -- a newer flash took over
+        pulses = pulses + 1
+        local on = pulses % 2 == 1
+        if on then f:SetBackdropBorderColor(0.3, 1, 0.3, 1) else f:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 0.9) end
+        if pulses < 4 then C_Timer.After(0.18, pulse) end
+    end
+    pulse()
+end
+
+local function CurrentSound()
+    if not SOUNDS[db.sound or 1] then db.sound = 1 end
+    return SOUNDS[db.sound or 1]
+end
+
+local function PlayFoundSound()
+    local s = CurrentSound()
+    if s and s.kit then PlaySound(s.kit) end
+end
+
+local function ApplySound()
+    local s = CurrentSound()
+    soundBtn.icon:SetTexture("Interface\\AddOns\\KootsTargetFinder\\" .. (s.kit and "Speaker" or "Muted"))
+end
+
+soundBtn:SetScript("OnClick", function()
+    db.sound = (db.sound or 1) % #SOUNDS + 1
+    ApplySound()
+    PlayFoundSound()
+    Print("Found sound: " .. SOUNDS[db.sound].name)
+end)
+soundBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Found sound: " .. CurrentSound().name)
+    GameTooltip:AddLine("Click to change", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end)
+soundBtn:SetScript("OnLeave", GameTooltip_Hide)
+
+-- Remember searches that found something (newest first, max 5)
+local function AddRecent(text)
+    db.recent = db.recent or {}
+    for i = #db.recent, 1, -1 do
+        if db.recent[i]:lower() == text:lower() then table.remove(db.recent, i) end
+    end
+    table.insert(db.recent, 1, text)
+    while #db.recent > MAX_RECENT do table.remove(db.recent) end
+end
+
+----------------------------------------------------------------------
+-- Search
+----------------------------------------------------------------------
+local function SetSearch(text, fromBox)
+    text = Trim(text)
+    if text == "" then return end
+    local key = tostring(db.exact) .. "|" .. text
+    if key == appliedKey then return end
+    if InCombatLockdown() then
+        if pendingName ~= text and not fromBox then
+            Print("In combat. Search will switch to '" .. text .. "' when combat ends.")
+        end
+        pendingName = text
+        SetStatus("Combat: '" .. text .. "' starts after combat", 1, 0.5, 0.2)
+        return
+    end
+    pendingName = nil
+    appliedKey = key
+    lastFoundGUID = nil
+    db.name = text
+    if not fromBox then edit:SetText(text) end
+    SetStatus("Searching: " .. text .. (db.exact and " (exact)" or ""), 1, 0.82, 0)
+    Refresh()
+end
+
+-- Announce when your target matches (any way you got it)
+local function CheckTarget()
+    if not db.name or InCombatLockdown() or not UnitExists("target") then return end
+    local name = UnitMatches("target")
+    if not name then return end
+    local guid = TargetGUID()
+    if guid ~= lastFoundGUID then
+        lastFoundGUID = guid
+        PlayFoundSound()
+        FlashFound()
+        AddRecent(db.name)
+        Print("Found " .. name .. "!")
+    end
+    SetStatus("FOUND: " .. name, 0.3, 1, 0.3, true)
+end
+
+-- The search follows the box as you type
+edit:SetScript("OnTextChanged", function(self, userInput)
+    if userInput then SetSearch(self:GetText(), true) end
+end)
+edit:SetScript("OnEnterPressed", function(self)
+    SetSearch(self:GetText(), true)
+    self:ClearFocus()
+end)
+edit:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+edit:SetScript("OnEditFocusLost", function(self) SetSearch(self:GetText(), true) end)
+
+-- Recent searches: arrow in the search box opens the last 5 searches that found something
+local recent = CreateFrame("Frame", nil, f, "BackdropTemplate")
+recent:SetPoint("TOPLEFT", edit, "BOTTOMLEFT", -6, -2)
+recent:SetPoint("TOPRIGHT", edit, "BOTTOMRIGHT", 2, -2)
+recent:SetFrameStrata("DIALOG")
+StylePanel(recent)
+recent:Hide()
+local recentRows = {}
+for i = 1, MAX_RECENT + 1 do -- last row: "Clear history"
+    local b = CreateFrame("Button", nil, recent)
+    b:SetHeight(18)
+    b:SetPoint("TOPLEFT", 4, -4 - (i - 1) * 18)
+    b:SetPoint("TOPRIGHT", -4, -4 - (i - 1) * 18)
+    b:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+    b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    b.text:SetPoint("LEFT", 4, 0)
+    recentRows[i] = b
+end
+
+local function ShowRecent()
+    local list = db.recent or {}
+    if #list == 0 then Print("No recent searches yet.") return end
+    for i, b in ipairs(recentRows) do
+        if i <= #list then
+            b.text:SetText(list[i])
+            b.text:SetTextColor(1, 1, 1)
+            b:SetScript("OnClick", function()
+                recent:Hide()
+                SetSearch(list[i])
+            end)
+            b:Show()
+        elseif i == #list + 1 then
+            b.text:SetText("Clear history")
+            b.text:SetTextColor(0.6, 0.6, 0.6)
+            b:SetScript("OnClick", function()
+                recent:Hide()
+                db.recent = {}
+                Print("Recent searches cleared.")
+            end)
+            b:Show()
+        else
+            b:Hide()
+        end
+    end
+    recent:SetHeight((#list + 1) * 18 + 8)
+    recent:Show()
+end
+recentBtn:SetScript("OnClick", function()
+    if recent:IsShown() then recent:Hide() else ShowRecent() end
+end)
+recentBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Recent searches")
+    GameTooltip:Show()
+end)
+recentBtn:SetScript("OnLeave", GameTooltip_Hide)
+
+-- Find: note which marker the macro places/removes, then update memory
+-- (Secure buttons fire on mouse down and up; findBusy makes one click count once.)
+local findPlaced, findRemoved, findBusy
+btn:HookScript("PreClick", function(self)
+    if findBusy then return end
+    local m = self:GetAttribute("macrotext") or ""
+    findPlaced = tonumber(m:match("/tm %[exists%] (%d)"))
+    findRemoved = m:match("^/tm %d") ~= nil
+end)
+btn:HookScript("PostClick", function()
+    if findBusy then return end
+    findBusy = true
+    C_Timer.After(0.05, function()
+        findBusy = nil
+        if findRemoved then markedGUID, markedIndex = nil, nil end
+        local g = TargetGUID()
+        if findPlaced and g and not UnitIsDead("target") then
+            markedGUID, markedIndex = g, findPlaced
+        end
+        findPlaced, findRemoved = nil, nil
+        if db.name and not UnitExists("target") then
+            if plateCount == 0 and not db.exact then
+                -- /target only matches the start of a name; without nameplates
+                -- the addon can't look up the full name for it
+                SetStatus("Not found: " .. db.name .. ". Nameplates off: type the start of the name.", 0.8, 0.8, 0.8)
+            else
+                SetStatus("Not found: " .. db.name, 0.8, 0.8, 0.8)
+            end
+        end
+        Refresh()
+    end)
+end)
+
+----------------------------------------------------------------------
+-- Marker picker
+----------------------------------------------------------------------
+local picker = CreateFrame("Frame", nil, f, "BackdropTemplate")
+picker:SetSize(9 * 24 + 10, 34)
+picker:SetPoint("TOPRIGHT", markerBtn, "BOTTOMRIGHT", 4, -4)
+picker:SetFrameStrata("DIALOG")
+StylePanel(picker)
+picker:Hide()
+
+local function ApplyMarker()
+    markerBtn.icon:SetTexture(MarkerTexture(db.marker))
+end
+
+local function SetMarker(n)
+    if InCombatLockdown() then Print("Can't change the marker during combat.") return end
+    db.marker = n
+    ApplyMarker()
+    Refresh()
+    Print("Marker: " .. MarkerName(n))
+end
+
+for i, n in ipairs({ 8, 7, 6, 5, 4, 3, 2, 1, 0 }) do -- Skull first, None last
+    local b = CreateFrame("Button", nil, picker)
+    b:SetSize(22, 22)
+    b:SetPoint("LEFT", 5 + (i - 1) * 24, 0)
+    local t = b:CreateTexture(nil, "ARTWORK")
+    t:SetAllPoints()
+    t:SetTexture(MarkerTexture(n))
+    b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    b:SetScript("OnClick", function()
+        picker:Hide()
+        SetMarker(n)
+    end)
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine(n > 0 and MARKER_NAMES[n] or "None (no marker)")
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", GameTooltip_Hide)
+end
+
+markerBtn:SetScript("OnClick", function() picker:SetShown(not picker:IsShown()) end)
+markerBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Marker: " .. MarkerName(db.marker))
+    GameTooltip:AddLine("Click to choose which marker Find places", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end)
+markerBtn:SetScript("OnLeave", GameTooltip_Hide)
+
+----------------------------------------------------------------------
+-- Clear: marker off, target cleared, everything reset to defaults
+----------------------------------------------------------------------
+local lastClear = 0
+local function ClearSearch()
+    if GetTime() - lastClear < 0.3 then return end -- one click can fire twice
+    lastClear = GetTime()
+    if InCombatLockdown() then
+        Print("Target cleared. The search box can't be cleared during combat.")
+        return
+    end
+    -- Try to remove every raid marker. If the game blocks it, it isn't tried again.
+    if RemoveRaidTargets and not db.noRemoveAll then pcall(RemoveRaidTargets) end
+    db.name, db.marker = nil, DEFAULT_MARKER
+    appliedKey, pendingName, lastFoundGUID = nil, nil, nil
+    markedGUID, markedIndex = nil, nil
+    edit:SetText("")
+    edit:ClearFocus()
+    picker:Hide()
+    ApplyMarker()
+    SetStatus("Cleared. Type a name and press Enter")
+    Refresh()
+end
+
+local clearRemoved
+clearBtn:HookScript("PreClick", function(self)
+    clearRemoved = (self:GetAttribute("macrotext") or ""):find("/tm ", 1, true) ~= nil
+end)
+clearBtn:HookScript("PostClick", function()
+    if clearRemoved then markedGUID, markedIndex = nil, nil end
+    clearRemoved = nil
+    ClearSearch()
+end)
+
+----------------------------------------------------------------------
+-- Lock, resize, show/hide
+----------------------------------------------------------------------
+local function ApplyLock()
+    lockBtn:SetText(db.locked and "Unlock" or "Lock")
+    grip:SetShown(not db.locked)
+end
+
+lockBtn:SetScript("OnClick", function()
+    db.locked = not db.locked
+    ApplyLock()
+    Print(db.locked and "Window locked." or "Window unlocked. Drag to move, corner to resize.")
+end)
+
+grip:SetScript("OnMouseDown", function()
+    if db.locked then return end
+    if InCombatLockdown() then Print("Can't resize during combat.") return end
+    -- Pin by the top-left corner, then resize by exactly how far the mouse
+    -- moves. A click without dragging changes nothing.
+    local left, top = f:GetLeft(), f:GetTop()
+    f:ClearAllPoints()
+    f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+    local scale = f:GetEffectiveScale()
+    local startX, startY = GetCursorPosition()
+    local startW, startH = f:GetSize()
+    grip:SetScript("OnUpdate", function()
+        local x, y = GetCursorPosition()
+        local w = startW + (x - startX) / scale
+        local h = startH - (y - startY) / scale
+        f:SetSize(math.max(MIN_W, math.min(MAX_W, w)), math.max(MIN_H, math.min(MAX_H, h)))
+    end)
+end)
+grip:SetScript("OnMouseUp", function()
+    grip:SetScript("OnUpdate", nil)
+    db.size = { f:GetWidth(), f:GetHeight() }
+    SavePosition()
+    QueueRefresh()
+end)
+grip:SetScript("OnHide", function() grip:SetScript("OnUpdate", nil) end)
+f:SetScript("OnSizeChanged", QueueRefresh)
+f:SetScript("OnHide", function() picker:Hide(); recent:Hide() end)
+
+local function ShowWindow(show)
+    if InCombatLockdown() then Print("Can't show/hide during combat.") return end
+    f:SetShown(show)
+    db.shown = show
+    if show then Refresh() end
+end
+close:SetScript("OnClick", function() ShowWindow(false) end)
+
+local function ApplyExact()
+    if db.exact then
+        exactBtn:SetBackdropColor(0.30, 0.23, 0.07, 1)
+        exactBtn:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
+        exactBtn.text:SetTextColor(1, 0.85, 0.35)
+    else
+        exactBtn:SetBackdropColor(0.10, 0.11, 0.14, 1)
+        exactBtn:SetBackdropBorderColor(0.35, 0.35, 0.35, 1)
+        exactBtn.text:SetTextColor(0.5, 0.5, 0.5)
+    end
+end
+
+local function ToggleExact(value) -- value: true, false, or nil to switch
+    if InCombatLockdown() then Print("Can't change this during combat.") return end
+    if value == nil then value = not db.exact end
+    db.exact = value
+    ApplyExact()
+    appliedKey = nil
+    Print("Exact match: " .. (db.exact and "ON" or "OFF"))
+    if db.name then SetSearch(db.name) end
+end
+
+exactBtn:SetScript("OnClick", function() ToggleExact(nil) end)
+exactBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Exact match: " .. (db.exact and "ON" or "OFF"))
+    GameTooltip:AddLine("On: only the full, exact name matches.", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("Off: a few letters work.", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end)
+exactBtn:SetScript("OnLeave", GameTooltip_Hide)
+
+----------------------------------------------------------------------
+-- Minimap button
+----------------------------------------------------------------------
+local mm = CreateFrame("Button", "KootsTargetFinderMinimapButton", Minimap)
+mm:SetSize(31, 31)
+mm:SetFrameStrata("MEDIUM")
+mm:SetFrameLevel(8)
+mm:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+local mmBorder = mm:CreateTexture(nil, "OVERLAY")
+mmBorder:SetSize(53, 53)
+mmBorder:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+mmBorder:SetPoint("TOPLEFT")
+local mmBg = mm:CreateTexture(nil, "BACKGROUND")
+mmBg:SetSize(20, 20)
+mmBg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+mmBg:SetPoint("TOPLEFT", 7, -5)
+local mmIcon = mm:CreateTexture(nil, "ARTWORK")
+mmIcon:SetSize(17, 17)
+mmIcon:SetTexture(LOGO)
+mmIcon:SetPoint("TOPLEFT", 7, -6)
+
+local function UpdateMinimapPos()
+    local a = math.rad(db.minimapAngle or 225) -- 225 = bottom-left
+    local r = Minimap:GetWidth() / 2 + 5
+    mm:ClearAllPoints()
+    mm:SetPoint("CENTER", Minimap, "CENTER", math.cos(a) * r, math.sin(a) * r)
+end
+
+mm:RegisterForClicks("LeftButtonUp")
+mm:RegisterForDrag("LeftButton")
+mm:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function()
+        local mx, my = Minimap:GetCenter()
+        local cx, cy = GetCursorPosition()
+        local s = Minimap:GetEffectiveScale()
+        db.minimapAngle = math.deg(math.atan2(cy / s - my, cx / s - mx))
+        UpdateMinimapPos()
+    end)
+end)
+mm:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+mm:SetScript("OnClick", function() ShowWindow(not f:IsShown()) end)
+mm:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("Koot's Target Finder")
+    GameTooltip:AddLine("Searching: " .. (db.name or "none"), 1, 1, 1)
+    GameTooltip:AddLine("Left-click: show/hide window", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("Drag: move button", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("v" .. VERSION .. " by " .. AUTHOR, 0.42, 0.66, 0.86)
+    GameTooltip:Show()
+end)
+mm:SetScript("OnLeave", GameTooltip_Hide)
+
+----------------------------------------------------------------------
+-- Events
+----------------------------------------------------------------------
+local events = CreateFrame("Frame")
+for _, e in ipairs({ "ADDON_LOADED", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
+    "PLAYER_TARGET_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+    "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "RAID_TARGET_UPDATE" }) do
+    events:RegisterEvent(e)
+end
+
+events:SetScript("OnEvent", function(_, event, arg1, arg2)
+    if event == "ADDON_LOADED" then
+        if arg1 ~= ADDON then return end
+        KootsTargetFinderDB = KootsTargetFinderDB or {}
+        db = KootsTargetFinderDB
+        db.exact = db.exact or false
+        db.marker = db.marker or DEFAULT_MARKER
+        if db.pos then
+            f:ClearAllPoints()
+            f:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4])
+        end
+        if db.size then
+            f:SetSize(math.max(MIN_W, math.min(MAX_W, db.size[1])), math.max(MIN_H, math.min(MAX_H, db.size[2])))
+        end
+        f:SetShown(db.shown ~= false)
+        UpdateMinimapPos()
+        mm:SetShown(not db.hideMinimap)
+        ApplyLock()
+        ApplyMarker()
+        ApplySound()
+        ApplyExact()
+        if db.name then
+            local saved = db.name
+            db.name = nil
+            SetSearch(saved)
+        else
+            SetStatus("Type a name and press Enter")
+            Refresh()
+        end
+        if db.installedVersion ~= VERSION then
+            Print((db.installedVersion and "Updated to v" or "Installed v") .. VERSION
+                .. ". Created by " .. AUTHOR .. ". Type /tfind help for commands.")
+            db.installedVersion = VERSION
+        end
+    elseif not db then
+        return
+    elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+        -- Only the remove-all-markers attempt can be blocked; stop trying it
+        if arg1 == ADDON and type(arg2) == "string" and arg2:find("RemoveRaidTargets", 1, true) then
+            db.noRemoveAll = true
+        end
+    elseif event == "PLAYER_TARGET_CHANGED" then
+        CheckTarget()
+        UpdateInfo()
+        HideDeadPortraitMarker()
+        QueueRefresh()
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        listHeader:SetText("Nearby: paused in combat")
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        UpdateInfo()
+        if pendingName then
+            local text = pendingName
+            pendingName = nil
+            SetSearch(text) -- rebuilds the list
+        else
+            Refresh()
+        end
+        CheckTarget()
+    else -- nameplates or markers changed
+        QueueRefresh()
+    end
+end)
+
+-- Once a second: hide a dead target's leftover portrait marker, and catch
+-- changes WoW sends no event for (a marked mob dying, names loading late).
+C_Timer.NewTicker(1, function()
+    if not db then return end
+    HideDeadPortraitMarker()
+    UpdateInfo()
+    Refresh()
+end)
+
+----------------------------------------------------------------------
+-- Slash commands
+----------------------------------------------------------------------
+local function PrintHelp()
+    Print("v" .. VERSION .. " by " .. AUTHOR)
+    print("  |cffffd100/tfind|r  show or hide the window")
+    print("  |cffffd100/tfind <name>|r  search (a few letters work)")
+    print("  |cffffd100/tfind exact|r  exact name match: switch, or |cffffd100/tfind exact on|r / |cffffd100off|r")
+    print("  |cffffd100/tfind lock|r  lock or unlock the window")
+    print("  |cffffd100/tfind minimap|r  show or hide the minimap button")
+    print("  |cffffd100/tfind reset|r  window back to center, default size")
+    print("  Find: targets the closest match and places your marker.")
+    print("  Clear: removes the marker, clears the target and resets everything.")
+    print("  Marker icon (right of Clear): choose the marker. Skull is the default.")
+    print("  Arrow in the search box: your last 5 searches. Speaker: found sound. Exact: exact match.")
+    print("  Under your target in the list: level, rank, type, melee/caster, skinning.")
+    print("  Drag the bottom-right corner to resize. The list needs nameplates on.")
+end
+
+local COMMANDS = { [""] = true, help = true, exact = true, lock = true, minimap = true, reset = true }
+
+SLASH_KOOTSTARGETFINDER1 = "/tfind"
+SLASH_KOOTSTARGETFINDER2 = "/ktf"
+SlashCmdList.KOOTSTARGETFINDER = function(msg)
+    msg = Trim(msg)
+    local cmd, arg = msg:match("^(%S*)%s*(.-)$")
+    cmd, arg = cmd:lower(), arg:lower()
+    if not COMMANDS[cmd] then -- anything that isn't a command is a search
+        SetSearch(msg)
+        if not InCombatLockdown() then ShowWindow(true) end
+    elseif cmd == "" then
+        ShowWindow(not f:IsShown())
+    elseif cmd == "help" then
+        PrintHelp()
+    elseif cmd == "exact" then
+        if arg == "on" then ToggleExact(true)
+        elseif arg == "off" then ToggleExact(false)
+        elseif arg == "" then ToggleExact()
+        else Print("Use /tfind exact, /tfind exact on or /tfind exact off.") end
+    elseif cmd == "lock" then
+        lockBtn:Click()
+    elseif cmd == "minimap" then
+        db.hideMinimap = not db.hideMinimap
+        mm:SetShown(not db.hideMinimap)
+        Print("Minimap button: " .. (db.hideMinimap and "hidden" or "shown"))
+    elseif cmd == "reset" then
+        if InCombatLockdown() then Print("Can't move during combat.") return end
+        db.pos, db.size = nil, nil
+        f:ClearAllPoints()
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
+        f:SetSize(DEFAULT_W, DEFAULT_H)
+    end
+end

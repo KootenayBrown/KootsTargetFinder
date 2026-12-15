@@ -1,2 +1,83 @@
-# KootsTargetFinder
-WoW Forever, Koot's Target Finder allows user to look for and tag an NPC, Mob or Player by name
+# Koot's Target Finder
+
+Created by **Kootenay Brown**
+
+A small target finder for World of Warcraft: Forever. Type a name (or just a few letters), spam click **Find**, and when the mob is in range it gets targeted and a skull is placed over its head, with a raid warning sound.
+
+## Opening it
+
+- **Minimap button:** a skull icon on the edge of the minimap. By default it sits at the **bottom-left of the minimap ring** (about the 7 to 8 o'clock position). Left-click it to show or hide the window.
+- **Chat command:** type `/tfind` (or `/ktf`) to show or hide the window.
+- **Start a search directly:** type `/tfind <name>`, for example `/tfind Hogger`. This opens the window and sets the name.
+- **Can't find the minimap button?** Type `/tfind minimap` to turn it back on.
+- **Lock:** click **Lock** in the title bar once the window is where you want it. It can't be moved or resized until you click **Unlock** (or type `/tfind lock`).
+- **Mob info:** directly under your target's name in the list: level, rank, creature type, melee or caster, and skinning hints. Out of combat only (the game hides this during combat).
+- **Recent searches:** click the arrow at the right end of the search box to pick one of your last 5 searches that found something.
+- **Found sound:** click the speaker icon in the title bar to pick Raid warning, Ready check, Alarm or Off.
+- **Exact:** the button in the title bar, left of Lock. Gold = on (only the full, exact name matches), grey = off (a few letters work). Also `/tfind exact on` / `off`.
+- **Marker:** the icon button right of Clear shows which marker Find places (Skull by default). Click it and pick any of the 8 markers, or None for no marker.
+- **Clear:** resets everything from the previous search. It removes the marker from your current target, clears your target, empties the search box and the list, and sets the marker back to Skull.
+- **Resize:** drag the bottom-right corner of the window. A taller window shows more list rows (up to 25).
+- **Window off screen?** Type `/tfind reset` to move it back to the center at the default size.
+
+## Using it
+
+1. Type a name in the box and press **Enter**, or use `/tfind <name>`.
+2. Click **Find** repeatedly (or use the keybind macro). Each click clears your target and looks for the name nearby.
+3. When it finds a match, the status line turns green, a skull is placed on the mob and a raid warning sound plays.
+
+A few letters work. Find only targets a unit whose name contains exactly what you typed. The game's /target matches from the start of a name, but when the nearby list can see a match, Find uses its full name, so letters from anywhere in the name work ("swoop" finds Dread Swoop). Forever players are found by their first name, so type a player's first name (a last name still finds them in the nearby list).
+
+### Nearby list
+
+Under the Find button is a list of every match the addon can see on nameplates around you (up to 25; resize the window to see more).
+
+- **Your current target is highlighted green** in the list (with "(target)").
+- The list is for information only. WoW: Forever does not let addons target one specific unit when several share a name, so Find always targets the closest match.
+- Players show their guild next to their name, under the Guild column.
+- Friendly NPCs (guards, vendors) only show when friendly NPC nameplates are turned on in the game's options.
+- **Letters from the middle of a name** ("horror" for Carrion Horror) need **enemy nameplates on**: the game's /target only matches the start of a name, and the addon reads the full name from the nameplate. With nameplates off, type the start of the name.
+- The full list needs **nameplates turned on** and only sees units within nameplate range. With nameplates off, Find still works and the list shows your current target when it matches.
+- The list updates out of combat only. During combat it shows "paused".
+
+### Keybinding
+
+Make a macro with this line, put it on an action bar and bind that slot to a key:
+
+```
+/click KootsTargetFinderFindButton LeftButton 1
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/tfind` | Show or hide the window |
+| `/tfind <name>` | Search for a name |
+| `/tfind exact` | Exact match: switch it, or use `/tfind exact on` / `/tfind exact off` |
+| `/tfind minimap` | Show or hide the minimap button |
+| `/tfind lock` | Lock or unlock the window |
+| `/tfind reset` | Move the window back to center |
+| `/tfind help` | List commands and credits in chat |
+
+## Minimap button
+
+- Left-click: show or hide the window
+- Drag: move the button around the minimap edge (position is saved)
+
+## Notes and limits
+
+- **Combat:** Clicking Find still targets in combat. The automatic skull is placed only out of combat, because the game hides NPC names from addons during combat.
+- **Groups:** In a party or raid you must be the leader or have assist to place markers. Solo it always works.
+- **Clicking Find clears your current target** each time. That is how it avoids marking the wrong mob when nothing matches.
+- Settings (search name, window position, minimap position) are saved per account.
+
+## Installation
+
+Unzip into:
+
+```
+World of Warcraft\_forever_\Interface\AddOns
+```
+
+The final path should be `...\AddOns\KootsTargetFinder\KootsTargetFinder.toc`.
