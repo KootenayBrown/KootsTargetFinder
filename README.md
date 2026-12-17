@@ -14,6 +14,8 @@ A small target finder for World of Warcraft: Forever. Type a name (or just a few
 - **Mob info:** directly under your target's name in the list: level, rank, creature type, melee or caster, and skinning hints. Out of combat only (the game hides this during combat).
 - **Recent searches:** click the arrow at the right end of the search box to pick one of your last 5 searches that found something.
 - **Found sound:** click the speaker icon in the title bar to pick Raid warning, Ready check, Alarm or Off.
+- **Settings (gear icon, bottom right):** pick a **cast spell** from the offensive spells your character knows, or type one. Saved per character and per spec. With **Cast my spell on Find** checked, the first Find press finds and marks the mob, and the next press casts your spell on it (the button reads "Cast <spell>"). It never casts on friendly NPCs, players or corpses.
+- **Cast toggle (spell icon next to Clear):** click to turn casting on Find on or off without opening Settings. Gold border = on, grey = off. Your chosen spell is kept.
 - **Exact:** the button in the title bar, left of Lock. Gold = on (only the full, exact name matches), grey = off (a few letters work). Also `/tfind exact on` / `off`.
 - **Marker:** the icon button right of Clear shows which marker Find places (Skull by default). Click it and pick any of the 8 markers, or None for no marker.
 - **Clear:** resets everything from the previous search. It removes the marker from your current target, clears your target, empties the search box and the list, and sets the marker back to Skull.
@@ -57,6 +59,7 @@ Make a macro with this line, put it on an action bar and bind that slot to a key
 | `/tfind exact` | Exact match: switch it, or use `/tfind exact on` / `/tfind exact off` |
 | `/tfind minimap` | Show or hide the minimap button |
 | `/tfind lock` | Lock or unlock the window |
+| `/tfind settings` | Open the settings panel (cast spell) |
 | `/tfind reset` | Move the window back to center |
 | `/tfind help` | List commands and credits in chat |
 

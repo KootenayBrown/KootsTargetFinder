@@ -14,8 +14,8 @@ local MAX_ROWS, ROW_H = 25, 20
 local LIST_TOP = 122   -- rows start below the header and the Name/Guild labels
 local BOTTOM = 34      -- space for the status line
 local INFO_H = 16      -- extra height of your target's row, for its info line
-local MIN_W, MIN_H, MAX_W, MAX_H = 290, 190, 560, 640
-local DEFAULT_W, DEFAULT_H = 290, LIST_TOP + 4 * ROW_H + BOTTOM
+local MIN_W, MIN_H, MAX_W, MAX_H = 310, 190, 560, 640
+local DEFAULT_W, DEFAULT_H = 310, LIST_TOP + 4 * ROW_H + BOTTOM
 local LOGO = "Interface\\AddOns\\KootsTargetFinder\\Logo"
 local GOLD = { 0.90, 0.72, 0.30 }      -- borders, title, labels
 local BG = { 0.07, 0.09, 0.13, 0.94 }  -- dark slate panel
@@ -32,6 +32,7 @@ end
 SOUNDS[#SOUNDS + 1] = { name = "Off" }
 
 local db                         -- saved settings (KootsTargetFinderDB)
+local charDB                     -- per-character settings: cast spell per spec (KootsTargetFinderCharDB)
 local found = {}                 -- current matches: { unit, name, guild, guid, isPlayer }
 local appliedKey                 -- search already applied (exact flag + text)
 local pendingName                -- search typed during combat, applied after
@@ -129,7 +130,7 @@ lockBtn:SetPoint("RIGHT", close, "LEFT", 0, 0)
 -- Exact: lit gold when on, dim grey when off
 local exactBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
 exactBtn:SetSize(40, 18)
-exactBtn:SetPoint("RIGHT", lockBtn, "LEFT", -4, 0)
+exactBtn:SetPoint("RIGHT", lockBtn, "LEFT", -5, 0)
 exactBtn:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
 exactBtn.text = exactBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 exactBtn.text:SetPoint("CENTER")
@@ -176,10 +177,21 @@ markerBtn.icon = markerBtn:CreateTexture(nil, "ARTWORK")
 markerBtn.icon:SetAllPoints()
 markerBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
 
+-- Cast toggle: your cast spell's icon. Click to turn casting on Find on or off.
+local castBtn = CreateFrame("Button", nil, f, "BackdropTemplate")
+castBtn:SetSize(24, 24)
+castBtn:SetPoint("RIGHT", markerBtn, "LEFT", -4, 0)
+castBtn:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+castBtn.icon = castBtn:CreateTexture(nil, "ARTWORK")
+castBtn.icon:SetPoint("TOPLEFT", 1, -1)
+castBtn.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+castBtn.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+castBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+
 local clearBtn = CreateFrame("Button", "KootsTargetFinderClearButton", f,
     "SecureActionButtonTemplate,UIPanelButtonTemplate")
 clearBtn:SetSize(56, 24)
-clearBtn:SetPoint("RIGHT", markerBtn, "LEFT", -4, 0)
+clearBtn:SetPoint("RIGHT", castBtn, "LEFT", -4, 0)
 clearBtn:SetText("Clear")
 clearBtn:RegisterForClicks("AnyUp", "AnyDown")
 clearBtn:SetAttribute("type", "macro")
@@ -248,9 +260,16 @@ for i = 1, MAX_ROWS do
     rows[i] = row
 end
 
+-- Gear (bottom right, beside the resize grip): opens the settings panel
+local gearBtn = CreateFrame("Button", nil, f)
+gearBtn:SetSize(16, 16)
+gearBtn:SetPoint("BOTTOMRIGHT", -24, 4)
+gearBtn:SetNormalTexture("Interface\\AddOns\\KootsTargetFinder\\Gear")
+gearBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+
 local status = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 status:SetPoint("BOTTOMLEFT", 12, 10)
-status:SetPoint("BOTTOMRIGHT", -22, 10)
+status:SetPoint("BOTTOMRIGHT", -44, 10)
 status:SetJustifyH("LEFT")
 status:SetWordWrap(false)
 
@@ -366,6 +385,24 @@ local function HideDeadPortraitMarker()
 end
 
 ----------------------------------------------------------------------
+-- Cast spell (per character, per spec)
+----------------------------------------------------------------------
+local function SpecKey()
+    local ok, spec = pcall(GetSpecialization)
+    if ok and spec and not IsSecret(spec) then return "spec" .. spec end
+    return "default" -- no specs on this client
+end
+
+local function CastSpellName()
+    local name = charDB and charDB.spells and charDB.spells[SpecKey()]
+    return name or nil -- false = None
+end
+
+local function CastOnFind()
+    return charDB and charDB.castOnFind ~= false
+end
+
+----------------------------------------------------------------------
 -- Find and Clear macros (rebuilt out of combat whenever things change)
 ----------------------------------------------------------------------
 -- What Find passes to /target. /target only matches the start of a name
@@ -388,19 +425,32 @@ local function UpdateMacros()
     local idx = TargetMarkerIndex()
 
     -- Find: [take marker off a non-matching old target] /cleartarget /target <term> [/tm marker]
+    -- Once your target matches and wears your marker, Find casts your spell instead.
+    local label = "Find"
     if db.name then
-        local macro = "/cleartarget\n" .. (db.exact and "/targetexact " or "/target ") .. TargetTerm()
+        local macro
         local targetMatches = UnitMatches("target") ~= nil
-        if idx and not targetMatches then
-            macro = "/tm " .. idx .. "\n" .. macro
-        end
-        if db.marker > 0 and not (idx == db.marker and targetMatches) then
-            macro = macro .. "\n/tm [exists] " .. db.marker -- [exists]: no error on a miss
+        local marked = db.marker == 0 or idx == db.marker
+        local spell = CastSpellName()
+        local okA, hostile = pcall(UnitCanAttack, "player", "target")
+        hostile = okA and hostile and not IsSecret(hostile) and not UnitIsDead("target")
+        if spell and CastOnFind() and targetMatches and marked and hostile then
+            macro = "/cast [@target,harm,nodead] " .. spell
+            label = "Cast " .. spell
+        else
+            macro = "/cleartarget\n" .. (db.exact and "/targetexact " or "/target ") .. TargetTerm()
+            if idx and not targetMatches then
+                macro = "/tm " .. idx .. "\n" .. macro
+            end
+            if db.marker > 0 and not (idx == db.marker and targetMatches) then
+                macro = macro .. "\n/tm [exists] " .. db.marker -- [exists]: no error on a miss
+            end
         end
         if btn:GetAttribute("macrotext") ~= macro then btn:SetAttribute("macrotext", macro) end
     elseif btn:GetAttribute("macrotext") then
         btn:SetAttribute("macrotext", nil)
     end
+    if btn:GetText() ~= label then btn:SetText(label) end -- shows what the next press does
 
     -- Clear: [take the target's marker off] /cleartarget
     local clear = idx and ("/tm " .. idx .. "\n/cleartarget") or "/cleartarget"
@@ -616,7 +666,6 @@ soundBtn:SetScript("OnClick", function()
     db.sound = (db.sound or 1) % #SOUNDS + 1
     ApplySound()
     PlayFoundSound()
-    Print("Found sound: " .. SOUNDS[db.sound].name)
 end)
 soundBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -672,7 +721,6 @@ local function CheckTarget()
         PlayFoundSound()
         FlashFound()
         AddRecent(db.name)
-        Print("Found " .. name .. "!")
     end
     SetStatus("FOUND: " .. name, 0.3, 1, 0.3, true)
 end
@@ -725,7 +773,6 @@ local function ShowRecent()
             b:SetScript("OnClick", function()
                 recent:Hide()
                 db.recent = {}
-                Print("Recent searches cleared.")
             end)
             b:Show()
         else
@@ -797,7 +844,6 @@ local function SetMarker(n)
     db.marker = n
     ApplyMarker()
     Refresh()
-    Print("Marker: " .. MarkerName(n))
 end
 
 for i, n in ipairs({ 8, 7, 6, 5, 4, 3, 2, 1, 0 }) do -- Skull first, None last
@@ -828,6 +874,249 @@ markerBtn:SetScript("OnEnter", function(self)
     GameTooltip:Show()
 end)
 markerBtn:SetScript("OnLeave", GameTooltip_Hide)
+
+----------------------------------------------------------------------
+-- Settings panel: cast spell picker (offensive spells from your spellbook)
+----------------------------------------------------------------------
+-- Offensive (harmful) spells your character knows, for the current spec
+local function GetOffensiveSpells()
+    local list, seen = {}, {}
+    local function add(id, name, icon)
+        if not id or type(name) ~= "string" or IsSecret(name) or seen[name] then return end
+        local harmful
+        if C_Spell and C_Spell.IsSpellHarmful then
+            harmful = Safe(C_Spell.IsSpellHarmful, id)
+        elseif IsHarmfulSpell then
+            harmful = Safe(IsHarmfulSpell, name)
+        end
+        if harmful then
+            seen[name] = true
+            list[#list + 1] = { id = id, name = name, icon = icon }
+        end
+    end
+    if C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines then -- modern spellbook
+        local bank = Enum.SpellBookSpellBank.Player
+        for i = 1, C_SpellBook.GetNumSpellBookSkillLines() or 0 do
+            local line = C_SpellBook.GetSpellBookSkillLineInfo(i)
+            if line and not line.shouldHide and not line.offSpecID then
+                for j = line.itemIndexOffset + 1, line.itemIndexOffset + line.numSpellBookItems do
+                    local it = C_SpellBook.GetSpellBookItemInfo(j, bank)
+                    if it and it.itemType == Enum.SpellBookItemType.Spell and not it.isPassive and not it.isOffSpec then
+                        add(it.spellID or it.actionID, it.name, it.iconID)
+                    end
+                end
+            end
+        end
+    elseif GetNumSpellTabs then -- older spellbook functions
+        for t = 1, GetNumSpellTabs() do
+            local _, _, offset, count = GetSpellTabInfo(t)
+            for j = offset + 1, offset + count do
+                local name = GetSpellBookItemName(j, "spell")
+                local _, id = GetSpellBookItemInfo(j, "spell")
+                if name and id and not IsPassiveSpell(j, "spell") then add(id, name, GetSpellBookItemTexture(j, "spell")) end
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.name < b.name end)
+    return list
+end
+
+local settings = CreateFrame("Frame", "KootsTargetFinderSettings", f, "BackdropTemplate")
+settings:SetSize(240, 340)
+settings:SetPoint("TOPLEFT", f, "TOPRIGHT", 4, 0)
+settings:SetFrameStrata("DIALOG")
+settings:EnableMouse(true)
+StylePanel(settings)
+settings:Hide()
+
+local sTitle = settings:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+sTitle:SetPoint("TOPLEFT", 10, -9)
+sTitle:SetText("Settings")
+sTitle:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+local sVersion = settings:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+sVersion:SetPoint("LEFT", sTitle, "RIGHT", 6, 0)
+sVersion:SetText("v" .. VERSION)
+local sClose = CreateFrame("Button", nil, settings, "UIPanelCloseButton")
+sClose:SetPoint("TOPRIGHT", -2, -2)
+sClose:SetScript("OnClick", function() settings:Hide() end)
+local sDivider = settings:CreateTexture(nil, "ARTWORK")
+sDivider:SetHeight(1)
+sDivider:SetPoint("TOPLEFT", 8, -27)
+sDivider:SetPoint("TOPRIGHT", -8, -27)
+sDivider:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.5)
+
+-- Cast on Find checkbox
+local castCheck = CreateFrame("CheckButton", nil, settings, "UICheckButtonTemplate")
+castCheck:SetSize(24, 24)
+castCheck:SetPoint("TOPLEFT", 8, -32)
+local castLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+castLabel:SetPoint("LEFT", castCheck, "RIGHT", 2, 0)
+castLabel:SetText("Cast my spell on Find")
+local castHint = settings:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+castHint:SetPoint("TOPLEFT", 12, -58)
+castHint:SetPoint("RIGHT", -10, 0)
+castHint:SetJustifyH("LEFT")
+castHint:SetText("First press finds and marks. The next press casts.")
+
+-- Current spell for this spec
+local curLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+curLabel:SetPoint("TOPLEFT", 12, -80)
+curLabel:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+local curIcon = settings:CreateTexture(nil, "ARTWORK")
+curIcon:SetSize(18, 18)
+curIcon:SetPoint("TOPLEFT", 12, -96)
+local curName = settings:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+curName:SetPoint("LEFT", curIcon, "RIGHT", 6, 0)
+
+local listLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+listLabel:SetPoint("TOPLEFT", 12, -122)
+listLabel:SetText("Offensive spells you know:")
+listLabel:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+
+-- Scrolling list of spells
+local scroll = CreateFrame("ScrollFrame", nil, settings, "UIPanelScrollFrameTemplate")
+scroll:SetPoint("TOPLEFT", 10, -138)
+scroll:SetPoint("BOTTOMRIGHT", -30, 66)
+local content = CreateFrame("Frame", nil, scroll)
+content:SetSize(196, 1)
+scroll:SetScrollChild(content)
+local spellRows = {}
+
+local typedLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+typedLabel:SetPoint("BOTTOMLEFT", 12, 44)
+typedLabel:SetText("Or type a spell name, then Enter:")
+typedLabel:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+local typed = CreateFrame("EditBox", nil, settings, "InputBoxTemplate")
+typed:SetHeight(20)
+typed:SetPoint("BOTTOMLEFT", 18, 16)
+typed:SetPoint("BOTTOMRIGHT", -12, 16)
+typed:SetAutoFocus(false)
+
+local function SpellIcon(name)
+    if C_Spell and C_Spell.GetSpellInfo then
+        local ok, info = pcall(C_Spell.GetSpellInfo, name)
+        if ok and type(info) == "table" then return info.iconID end
+    elseif GetSpellTexture then
+        return Safe(GetSpellTexture, name)
+    end
+end
+
+local function UpdateSettings()
+    if not charDB then return end
+    castCheck:SetChecked(CastOnFind())
+    local spell = CastSpellName()
+    curLabel:SetText(SpecKey() == "default" and "Cast spell:" or "Cast spell for this spec:")
+    curName:SetText(spell or "None")
+    curName:SetTextColor(spell and 1 or 0.5, spell and 1 or 0.5, spell and 1 or 0.5)
+    curIcon:SetTexture(spell and (SpellIcon(spell) or "Interface\\Icons\\INV_Misc_QuestionMark") or MarkerTexture(0))
+    -- Main window toggle: gold border when casting is on, grey icon when off
+    local on = spell and CastOnFind()
+    castBtn.icon:SetTexture(spell and (SpellIcon(spell) or "Interface\\Icons\\INV_Misc_QuestionMark") or "Interface\\Buttons\\UI-EmptySlot-Disabled")
+    castBtn.icon:SetDesaturated(not on)
+    castBtn.icon:SetAlpha(on and 1 or 0.5)
+    if on then castBtn:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
+    else castBtn:SetBackdropBorderColor(0.4, 0.4, 0.4, 0.8) end
+end
+
+local function SetCastSpell(name)
+    if InCombatLockdown() then Print("Can't change the cast spell during combat.") return end
+    charDB.spells[SpecKey()] = name or false
+    UpdateSettings()
+    Refresh()
+end
+
+local function SpellRow(i)
+    local row = spellRows[i]
+    if row then return row end
+    row = CreateFrame("Button", nil, content)
+    row:SetHeight(20)
+    row:SetPoint("TOPLEFT", 0, -(i - 1) * 20)
+    row:SetPoint("TOPRIGHT", 0, -(i - 1) * 20)
+    row:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight", "ADD")
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(16, 16)
+    row.icon:SetPoint("LEFT", 2, 0)
+    row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+    row.text:SetPoint("RIGHT", -2, 0)
+    row.text:SetJustifyH("LEFT")
+    row.text:SetWordWrap(false)
+    spellRows[i] = row
+    return row
+end
+
+local function RebuildSpellList()
+    local ok, spells = pcall(GetOffensiveSpells)
+    if not ok then spells = {} end
+    local entries = { { name = nil, label = "None (don't cast)", icon = MarkerTexture(0) } }
+    for _, sp in ipairs(spells) do entries[#entries + 1] = { name = sp.name, label = sp.name, icon = sp.icon } end
+    for i, e in ipairs(entries) do
+        local row = SpellRow(i)
+        row.icon:SetTexture(e.icon)
+        row.text:SetText(e.label)
+        row:SetScript("OnClick", function() SetCastSpell(e.name) end)
+        row:Show()
+    end
+    for i = #entries + 1, #spellRows do spellRows[i]:Hide() end
+    content:SetHeight(math.max(1, #entries * 20))
+    if #spells == 0 then listLabel:SetText("Offensive spells you know: none found") else listLabel:SetText("Offensive spells you know:") end
+end
+
+castCheck:SetScript("OnClick", function(self)
+    if InCombatLockdown() then self:SetChecked(CastOnFind()) Print("Can't change this during combat.") return end
+    charDB.castOnFind = self:GetChecked() and true or false
+    UpdateSettings()
+    Refresh()
+end)
+typed:SetScript("OnEnterPressed", function(self)
+    local name = Trim(self:GetText())
+    self:ClearFocus()
+    self:SetText("")
+    if name == "" then return end
+    SetCastSpell(name)
+    if not SpellIcon(name) then Print("Note: '" .. name .. "' isn't in your spellbook as typed. Check the spelling.") end
+end)
+typed:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+
+local function ToggleSettings()
+    if settings:IsShown() then settings:Hide() return end
+    RebuildSpellList()
+    UpdateSettings()
+    settings:Show()
+end
+gearBtn:SetScript("OnClick", ToggleSettings)
+
+-- Cast toggle: no spell chosen opens Settings; otherwise turns casting on or off
+castBtn:SetScript("OnClick", function()
+    if not CastSpellName() then
+        if not settings:IsShown() then ToggleSettings() end
+        return
+    end
+    if InCombatLockdown() then Print("Can't change this during combat.") return end
+    charDB.castOnFind = not CastOnFind()
+    UpdateSettings()
+    Refresh()
+end)
+castBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    local spell = CastSpellName()
+    if spell then
+        GameTooltip:AddLine("Cast " .. spell .. " on Find: " .. (CastOnFind() and "|cff40ff40on|r" or "|cffff4040off|r"))
+        GameTooltip:AddLine("Click to turn " .. (CastOnFind() and "off" or "on") .. ".", 0.8, 0.8, 0.8)
+    else
+        GameTooltip:AddLine("No cast spell")
+        GameTooltip:AddLine("Click to pick one in Settings.", 0.8, 0.8, 0.8)
+    end
+    GameTooltip:Show()
+end)
+castBtn:SetScript("OnLeave", GameTooltip_Hide)
+gearBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Settings")
+    GameTooltip:AddLine("Cast spell: " .. (CastSpellName() or "None"), 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end)
+gearBtn:SetScript("OnLeave", GameTooltip_Hide)
 
 ----------------------------------------------------------------------
 -- Clear: marker off, target cleared, everything reset to defaults
@@ -874,7 +1163,6 @@ end
 lockBtn:SetScript("OnClick", function()
     db.locked = not db.locked
     ApplyLock()
-    Print(db.locked and "Window locked." or "Window unlocked. Drag to move, corner to resize.")
 end)
 
 grip:SetScript("OnMouseDown", function()
@@ -903,7 +1191,7 @@ grip:SetScript("OnMouseUp", function()
 end)
 grip:SetScript("OnHide", function() grip:SetScript("OnUpdate", nil) end)
 f:SetScript("OnSizeChanged", QueueRefresh)
-f:SetScript("OnHide", function() picker:Hide(); recent:Hide() end)
+f:SetScript("OnHide", function() picker:Hide(); recent:Hide(); settings:Hide() end)
 
 local function ShowWindow(show)
     if InCombatLockdown() then Print("Can't show/hide during combat.") return end
@@ -931,7 +1219,6 @@ local function ToggleExact(value) -- value: true, false, or nil to switch
     db.exact = value
     ApplyExact()
     appliedKey = nil
-    Print("Exact match: " .. (db.exact and "ON" or "OFF"))
     if db.name then SetSearch(db.name) end
 end
 
@@ -1003,7 +1290,8 @@ mm:SetScript("OnLeave", GameTooltip_Hide)
 local events = CreateFrame("Frame")
 for _, e in ipairs({ "ADDON_LOADED", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
     "PLAYER_TARGET_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
-    "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "RAID_TARGET_UPDATE" }) do
+    "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "RAID_TARGET_UPDATE",
+    "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED" }) do
     events:RegisterEvent(e)
 end
 
@@ -1014,6 +1302,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         db = KootsTargetFinderDB
         db.exact = db.exact or false
         db.marker = db.marker or DEFAULT_MARKER
+        KootsTargetFinderCharDB = KootsTargetFinderCharDB or {}
+        charDB = KootsTargetFinderCharDB
+        charDB.spells = charDB.spells or {}
         if db.pos then
             f:ClearAllPoints()
             f:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4])
@@ -1028,6 +1319,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         ApplyMarker()
         ApplySound()
         ApplyExact()
+        UpdateSettings()
         if db.name then
             local saved = db.name
             db.name = nil
@@ -1052,6 +1344,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         CheckTarget()
         UpdateInfo()
         HideDeadPortraitMarker()
+        QueueRefresh()
+    elseif event == "PLAYER_SPECIALIZATION_CHANGED" or event == "SPELLS_CHANGED" then
+        -- New spec or spells: the cast spell and the list follow it
+        if settings:IsShown() then RebuildSpellList() end
+        UpdateSettings()
         QueueRefresh()
     elseif event == "PLAYER_REGEN_DISABLED" then
         listHeader:SetText("Nearby: paused in combat")
@@ -1090,7 +1387,9 @@ local function PrintHelp()
     print("  |cffffd100/tfind lock|r  lock or unlock the window")
     print("  |cffffd100/tfind minimap|r  show or hide the minimap button")
     print("  |cffffd100/tfind reset|r  window back to center, default size")
-    print("  Find: targets the closest match and places your marker.")
+    print("  |cffffd100/tfind settings|r  open settings (also the gear icon): cast spell")
+    print("  Find: targets the closest match and places your marker. With a cast spell set,")
+    print("    the next press casts it (the button shows \"Cast <spell>\").")
     print("  Clear: removes the marker, clears the target and resets everything.")
     print("  Marker icon (right of Clear): choose the marker. Skull is the default.")
     print("  Arrow in the search box: your last 5 searches. Speaker: found sound. Exact: exact match.")
@@ -1098,7 +1397,7 @@ local function PrintHelp()
     print("  Drag the bottom-right corner to resize. The list needs nameplates on.")
 end
 
-local COMMANDS = { [""] = true, help = true, exact = true, lock = true, minimap = true, reset = true }
+local COMMANDS = { [""] = true, help = true, exact = true, lock = true, minimap = true, reset = true, settings = true }
 
 SLASH_KOOTSTARGETFINDER1 = "/tfind"
 SLASH_KOOTSTARGETFINDER2 = "/ktf"
@@ -1118,6 +1417,9 @@ SlashCmdList.KOOTSTARGETFINDER = function(msg)
         elseif arg == "off" then ToggleExact(false)
         elseif arg == "" then ToggleExact()
         else Print("Use /tfind exact, /tfind exact on or /tfind exact off.") end
+    elseif cmd == "settings" then
+        if not f:IsShown() then ShowWindow(true) end
+        ToggleSettings()
     elseif cmd == "lock" then
         lockBtn:Click()
     elseif cmd == "minimap" then

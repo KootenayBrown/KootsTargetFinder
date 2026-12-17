@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.25.2
+- New cast toggle next to Clear: shows your cast spell's icon. Click it to turn casting on Find on or off without opening Settings (gold border = on, grey icon = off). With no spell chosen, it opens Settings.
+- The gear moved from the title bar to the bottom right corner, beside the resize grip.
+- The Settings panel shows the addon version next to its title.
+- Less chat: no more chat lines for things the window already shows (Found, marker, cast spell and toggle, sound, Exact, Lock, recent history cleared). Help, warnings and the install message stay.
+
+## 1.24.0
+- New gear icon in the title bar opens a Settings panel (also `/tfind settings`).
+- Cast spell: pick an offensive spell from the ones your character knows (read from your spellbook, healing and passive spells left out), or type a spell name. Saved per character and per spec.
+- "Cast my spell on Find": once the found mob is targeted and marked, the next Find press casts your spell on it. The Find button shows "Cast <spell>" when the next press will cast. Never casts on friendly targets, players or corpses. Can be turned off in Settings.
+- Window is a little wider (310) to fit the gear icon.
+
 ## 1.23.3
 - Performance: one click on Find now does its follow-up work once (buttons fire on mouse down and up). The list sort is built once instead of every second. No double list rebuild after combat.
 - Sounds this client doesn't have are left out of the speaker's choices instead of playing silence.
