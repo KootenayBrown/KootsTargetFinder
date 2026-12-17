@@ -83,9 +83,12 @@ f:EnableMouse(true)
 f:RegisterForDrag("LeftButton")
 -- Dark slate panel with a thin gold border (built-in textures only)
 local PANEL = { bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 }
+local panels = {}  -- every slate panel, so the opacity slider can reach them
+local function PanelAlpha() return (db and db.bgAlpha) or BG[4] end
 local function StylePanel(frame)
+    panels[#panels + 1] = frame
     frame:SetBackdrop(PANEL)
-    frame:SetBackdropColor(BG[1], BG[2], BG[3], BG[4])
+    frame:SetBackdropColor(BG[1], BG[2], BG[3], PanelAlpha())
     frame:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 0.9)
 end
 StylePanel(f)
@@ -203,6 +206,12 @@ btn:SetHeight(24)
 btn:SetPoint("TOPLEFT", 12, -56)
 btn:SetPoint("RIGHT", clearBtn, "LEFT", -2, 0)
 btn:SetText("Find")
+-- Dim red cover, shown when the next press casts but the mob is out of range
+btn.outOfRange = btn:CreateTexture(nil, "OVERLAY")
+btn.outOfRange:SetPoint("TOPLEFT", 2, -2)
+btn.outOfRange:SetPoint("BOTTOMRIGHT", -2, 2)
+btn.outOfRange:SetColorTexture(0.55, 0, 0, 0.45)
+btn.outOfRange:Hide()
 btn:RegisterForClicks("AnyUp", "AnyDown")
 btn:SetAttribute("type", "macro")
 
@@ -267,16 +276,36 @@ gearBtn:SetPoint("BOTTOMRIGHT", -24, 4)
 gearBtn:SetNormalTexture("Interface\\AddOns\\KootsTargetFinder\\Gear")
 gearBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
 
+-- Quests (bottom right, left of the gear): opens the quest sidekick
+local questBtn = CreateFrame("Button", nil, f)
+questBtn:SetSize(16, 16)
+questBtn:SetPoint("RIGHT", gearBtn, "LEFT", -4, 0)
+questBtn:SetNormalTexture("Interface\\GossipFrame\\AvailableQuestIcon")
+questBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+
 local status = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 status:SetPoint("BOTTOMLEFT", 12, 10)
-status:SetPoint("BOTTOMRIGHT", -44, 10)
+status:SetPoint("BOTTOMRIGHT", -64, 10)
 status:SetJustifyH("LEFT")
 status:SetWordWrap(false)
+
+-- Walk hint above the status line: "Press ` to walk there" after a find
+local walkHint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+walkHint:SetPoint("BOTTOMLEFT", status, "TOPLEFT", 0, 3)
+
+-- The key bound to the game's Interact With Target, as shown in Keybindings
+local function InteractKey()
+    local key = GetBindingKey and GetBindingKey("INTERACTTARGET")
+    if not key or key == "" then return nil end
+    return (GetBindingText and GetBindingText(key)) or key
+end
 
 local function SetStatus(text, r, g, b, big)
     status:SetFontObject(big and "GameFontNormalLarge" or "GameFontHighlightSmall")
     status:SetText(text)
     status:SetTextColor(r or 1, g or 1, b or 1)
+    local key = big and db and db.walkToTarget and InteractKey()
+    walkHint:SetText(key and ("Press " .. key .. " to walk there") or "")
 end
 
 -- Resize grip
@@ -445,6 +474,10 @@ local function UpdateMacros()
             if db.marker > 0 and not (idx == db.marker and targetMatches) then
                 macro = macro .. "\n/tm [exists] " .. db.marker -- [exists]: no error on a miss
             end
+            -- Ping on Find: only on the press that finds it (not on every spam), live mobs only
+            if db.pingOnFind and not targetMatches then
+                macro = macro .. "\n/ping [@target,exists,nodead]"
+            end
         end
         if btn:GetAttribute("macrotext") ~= macro then btn:SetAttribute("macrotext", macro) end
     elseif btn:GetAttribute("macrotext") then
@@ -463,6 +496,12 @@ end
 local function VisibleRowCount(withInfo)
     local n = math.floor((f:GetHeight() - LIST_TOP - BOTTOM - (withInfo and INFO_H or 0)) / ROW_H)
     return math.max(0, math.min(n, MAX_ROWS))
+end
+
+-- Are nameplates switched on in the game's settings (enemy or friendly)?
+local function NameplatesOn()
+    if not GetCVar then return false end
+    return GetCVar("nameplateShowEnemies") == "1" or GetCVar("nameplateShowFriends") == "1"
 end
 
 local function DrawList(plateCount)
@@ -512,8 +551,9 @@ local function DrawList(plateCount)
     if not db.name then
         listHeader:SetText("Nearby: type a search")
     elseif plateCount == 0 then
-        listHeader:SetText(#found > 0 and "Nameplates off: showing your target only"
-            or "Nameplates off: list shows your target after Find")
+        local lead = NameplatesOn() and "No mobs in view" or "Nameplates off"
+        listHeader:SetText(#found > 0 and (lead .. ": showing your target only")
+            or (lead .. ": list shows your target after Find"))
     elseif #found == 0 then
         listHeader:SetText("Nearby: no matches on nameplates")
     elseif #found > shown then
@@ -816,7 +856,11 @@ btn:HookScript("PostClick", function()
             if plateCount == 0 and not db.exact then
                 -- /target only matches the start of a name; without nameplates
                 -- the addon can't look up the full name for it
-                SetStatus("Not found: " .. db.name .. ". Nameplates off: type the start of the name.", 0.8, 0.8, 0.8)
+                if NameplatesOn() then
+                    SetStatus("Not found: " .. db.name .. ". No mobs in view: move closer, or type the start of the name.", 0.8, 0.8, 0.8)
+                else
+                    SetStatus("Not found: " .. db.name .. ". Nameplates off: type the start of the name.", 0.8, 0.8, 0.8)
+                end
             else
                 SetStatus("Not found: " .. db.name, 0.8, 0.8, 0.8)
             end
@@ -922,8 +966,8 @@ local function GetOffensiveSpells()
 end
 
 local settings = CreateFrame("Frame", "KootsTargetFinderSettings", f, "BackdropTemplate")
-settings:SetSize(240, 340)
-settings:SetPoint("TOPLEFT", f, "TOPRIGHT", 4, 0)
+settings:SetSize(280, 452)
+settings:SetPoint("TOPRIGHT", f, "TOPLEFT", -4, 0)  -- to the left of the window
 settings:SetFrameStrata("DIALOG")
 settings:EnableMouse(true)
 StylePanel(settings)
@@ -976,20 +1020,90 @@ listLabel:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
 -- Scrolling list of spells
 local scroll = CreateFrame("ScrollFrame", nil, settings, "UIPanelScrollFrameTemplate")
 scroll:SetPoint("TOPLEFT", 10, -138)
-scroll:SetPoint("BOTTOMRIGHT", -30, 66)
+scroll:SetPoint("BOTTOMRIGHT", -30, 174)
 local content = CreateFrame("Frame", nil, scroll)
 content:SetSize(196, 1)
 scroll:SetScrollChild(content)
+settings:SetScript("OnSizeChanged", function(self) content:SetWidth(math.max(1, self:GetWidth() - 44)) end)
 local spellRows = {}
 
 local typedLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-typedLabel:SetPoint("BOTTOMLEFT", 12, 44)
+typedLabel:SetPoint("BOTTOMLEFT", 12, 152)
 typedLabel:SetText("Or type a spell name, then Enter:")
 typedLabel:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
 local typed = CreateFrame("EditBox", nil, settings, "InputBoxTemplate")
 typed:SetHeight(20)
-typed:SetPoint("BOTTOMLEFT", 18, 16)
-typed:SetPoint("BOTTOMRIGHT", -12, 16)
+typed:SetPoint("BOTTOMLEFT", 18, 124)
+typed:SetPoint("BOTTOMRIGHT", -12, 124)
+
+-- Ping on Find: pings the mob when Find first targets it, so you can spot it
+local pingCheck = CreateFrame("CheckButton", nil, settings, "UICheckButtonTemplate")
+pingCheck:SetSize(24, 24)
+pingCheck:SetPoint("BOTTOMLEFT", 8, 92)
+local pingLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+pingLabel:SetPoint("LEFT", pingCheck, "RIGHT", 2, 0)
+pingLabel:SetText("Ping the mob when Find targets it")
+
+-- Walk to target: turns the game's Click-to-Move on while the window is open,
+-- so the Interact With Target key walks you to your target (then loots, skins).
+-- Your own Click-to-Move setting comes back when the window closes.
+local walkCheck = CreateFrame("CheckButton", nil, settings, "UICheckButtonTemplate")
+walkCheck:SetSize(24, 24)
+walkCheck:SetPoint("BOTTOMLEFT", 8, 66)
+local walkLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+walkLabel:SetPoint("LEFT", walkCheck, "RIGHT", 2, 0)
+walkLabel:SetText("Walk to target with my Interact key")
+local walkKey = settings:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+walkKey:SetPoint("BOTTOMLEFT", 12, 52)
+walkKey:SetPoint("RIGHT", -10, 0)
+walkKey:SetJustifyH("LEFT")
+
+local function ApplyWalk()
+    if not db then return end
+    local want = db.walkToTarget and f:IsShown()
+    if want and db.ctmRestore == nil then
+        local cur = GetCVar and GetCVar("autoInteract") or "0"
+        db.ctmRestore = cur
+        if cur ~= "1" then pcall(SetCVar, "autoInteract", "1") end
+    elseif not want and db.ctmRestore ~= nil then
+        pcall(SetCVar, "autoInteract", db.ctmRestore)
+        db.ctmRestore = nil
+    end
+end
+
+-- Background opacity: fades the slate backgrounds of every panel. Text,
+-- buttons, icons and borders stay sharp.
+local MIN_ALPHA, MAX_ALPHA = 0.2, 1
+local alphaLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+alphaLabel:SetPoint("BOTTOMLEFT", 12, 32)
+alphaLabel:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+local alphaSlider = CreateFrame("Slider", nil, settings, "BackdropTemplate")
+alphaSlider:SetPoint("BOTTOMLEFT", 14, 12)
+alphaSlider:SetPoint("BOTTOMRIGHT", -14, 12)
+alphaSlider:SetHeight(14)
+alphaSlider:SetOrientation("HORIZONTAL")
+alphaSlider:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+alphaSlider:SetBackdropColor(0.12, 0.14, 0.19, 1)
+alphaSlider:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 0.7)
+alphaSlider:SetThumbTexture("Interface\\Buttons\\WHITE8x8")
+local thumb = alphaSlider:GetThumbTexture()
+if thumb then thumb:SetSize(10, 14) thumb:SetVertexColor(GOLD[1], GOLD[2], GOLD[3], 1) end
+alphaSlider:SetMinMaxValues(MIN_ALPHA, MAX_ALPHA)
+alphaSlider:SetValueStep(0.05)
+alphaSlider:SetObeyStepOnDrag(true)
+
+local function ApplyOpacity()
+    local a = PanelAlpha()
+    for _, p in ipairs(panels) do p:SetBackdropColor(BG[1], BG[2], BG[3], a) end
+    alphaLabel:SetText(("Background opacity: %d%%"):format(math.floor(a * 100 + 0.5)))
+end
+local syncingSlider -- true while the addon itself moves the slider
+alphaSlider:SetScript("OnValueChanged", function(_, value)
+    if not db or syncingSlider then return end
+    value = math.floor(value * 20 + 0.5) / 20 -- steps of 5%
+    db.bgAlpha = math.max(MIN_ALPHA, math.min(MAX_ALPHA, value))
+    ApplyOpacity()
+end)
 typed:SetAutoFocus(false)
 
 local function SpellIcon(name)
@@ -1003,6 +1117,22 @@ end
 
 local function UpdateSettings()
     if not charDB then return end
+    if math.abs((alphaSlider:GetValue() or 0) - PanelAlpha()) > 0.001 then
+        syncingSlider = true
+        alphaSlider:SetValue(PanelAlpha())
+        syncingSlider = nil
+    end
+    ApplyOpacity()
+    walkCheck:SetChecked(db.walkToTarget and true or false)
+    pingCheck:SetChecked(db.pingOnFind and true or false)
+    local key = InteractKey()
+    if key then
+        walkKey:SetText("Your Interact key: " .. key .. ". Find, then press it to walk there.")
+        walkKey:SetTextColor(1, 1, 0) -- bright yellow
+    else
+        walkKey:SetText("No key set: Keybindings > Targeting > Interact With Target")
+        walkKey:SetTextColor(1, 0.45, 0.45)
+    end
     castCheck:SetChecked(CastOnFind())
     local spell = CastSpellName()
     curLabel:SetText(SpecKey() == "default" and "Cast spell:" or "Cast spell for this spec:")
@@ -1062,6 +1192,18 @@ local function RebuildSpellList()
     if #spells == 0 then listLabel:SetText("Offensive spells you know: none found") else listLabel:SetText("Offensive spells you know:") end
 end
 
+pingCheck:SetScript("OnClick", function(self)
+    if InCombatLockdown() then self:SetChecked(db.pingOnFind) Print("Can't change this during combat.") return end
+    db.pingOnFind = self:GetChecked() and true or false
+    Refresh()
+end)
+
+walkCheck:SetScript("OnClick", function(self)
+    db.walkToTarget = self:GetChecked() and true or false
+    ApplyWalk()
+    UpdateSettings()
+end)
+
 castCheck:SetScript("OnClick", function(self)
     if InCombatLockdown() then self:SetChecked(CastOnFind()) Print("Can't change this during combat.") return end
     charDB.castOnFind = self:GetChecked() and true or false
@@ -1118,6 +1260,280 @@ gearBtn:SetScript("OnEnter", function(self)
 end)
 gearBtn:SetScript("OnLeave", GameTooltip_Hide)
 
+
+----------------------------------------------------------------------
+-- Quest sidekick: your quests' objectives, click a mob to search for it
+----------------------------------------------------------------------
+local QUEST_ROW_H = 18
+local Q_MIN_W, Q_MIN_H, Q_MAX_W, Q_MAX_H = 200, 150, 480, 640
+local quests = CreateFrame("Frame", "KootsTargetFinderQuests", f, "BackdropTemplate")
+local Q_DEFAULT_H = 220
+quests:SetSize(DEFAULT_W, Q_DEFAULT_H)
+quests:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -4) -- under the window, moves with it, sized on its own
+quests:EnableMouse(true)
+StylePanel(quests)
+quests:Hide()
+
+local qTitle = quests:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+qTitle:SetPoint("TOPLEFT", 10, -9)
+qTitle:SetText("Quests")
+qTitle:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+local qClose = CreateFrame("Button", nil, quests, "UIPanelCloseButton")
+qClose:SetPoint("TOPRIGHT", -2, -2)
+-- This zone / All: gold "This zone" when filtering, grey "All" when not
+local zoneBtn = CreateFrame("Button", nil, quests, "BackdropTemplate")
+zoneBtn:SetSize(62, 18)
+zoneBtn:SetPoint("RIGHT", qClose, "LEFT", -2, 0)
+zoneBtn:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+zoneBtn.text = zoneBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+zoneBtn.text:SetPoint("CENTER")
+zoneBtn:SetHighlightTexture("Interface\\Buttons\\WHITE8x8")
+zoneBtn:GetHighlightTexture():SetVertexColor(1, 1, 1, 0.08)
+local qDivider = quests:CreateTexture(nil, "ARTWORK")
+qDivider:SetHeight(1)
+qDivider:SetPoint("TOPLEFT", 8, -27)
+qDivider:SetPoint("TOPRIGHT", -8, -27)
+qDivider:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.5)
+local qHint = quests:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+qHint:SetPoint("TOPLEFT", 10, -32)
+qHint:SetPoint("RIGHT", -10, 0)
+qHint:SetJustifyH("LEFT")
+qHint:SetText("Click a mob to search for it.")
+
+local qScroll = CreateFrame("ScrollFrame", nil, quests, "UIPanelScrollFrameTemplate")
+qScroll:SetPoint("TOPLEFT", 8, -48)
+qScroll:SetPoint("BOTTOMRIGHT", -28, 22)
+local qContent = CreateFrame("Frame", nil, qScroll)
+qContent:SetSize(210, 1)
+qScroll:SetScrollChild(qContent)
+quests:SetScript("OnSizeChanged", function(self) qContent:SetWidth(math.max(1, self:GetWidth() - 36)) end)
+
+-- Resize grip for the quest panel (works like the window's: only dragging counts)
+local qGrip = CreateFrame("Button", nil, quests)
+qGrip:SetSize(16, 16)
+qGrip:SetPoint("BOTTOMRIGHT", -4, 4)
+qGrip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+qGrip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+qGrip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+qGrip:SetScript("OnMouseDown", function()
+    if db.locked then return end
+    local scale = quests:GetEffectiveScale()
+    local startX, startY = GetCursorPosition()
+    local startW, startH = quests:GetSize()
+    qGrip:SetScript("OnUpdate", function()
+        local x, y = GetCursorPosition()
+        local w = startW + (x - startX) / scale
+        local h = startH - (y - startY) / scale
+        quests:SetSize(math.max(Q_MIN_W, math.min(Q_MAX_W, w)), math.max(Q_MIN_H, math.min(Q_MAX_H, h)))
+    end)
+end)
+qGrip:SetScript("OnMouseUp", function()
+    qGrip:SetScript("OnUpdate", nil)
+    db.questSize = { quests:GetWidth(), quests:GetHeight() }
+end)
+qGrip:SetScript("OnHide", function() qGrip:SetScript("OnUpdate", nil) end)
+local qRows = {}
+
+-- "Kobold Miner slain: 3/10" or "3/10 Kobold Miner slain" -> "Kobold Miner"
+local function ObjectiveName(text)
+    local name = text:gsub("^%s*%d+%s*/%s*%d+%s*", ""):gsub("%s*:?%s*%d+%s*/%s*%d+%s*$", "")
+    name = name:gsub("%s+[Ss]lain$", ""):gsub("%s+[Kk]illed$", "")
+    return Trim(name)
+end
+
+-- Current zone, as the quest log's zone headings name it
+local function ZoneName()
+    local z = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or ""
+    if IsSecret(z) then return "" end
+    return z
+end
+
+-- Kill quests from the quest log: only "slay" objectives, only quests that
+-- still have one to do, and (with This zone on) only under your zone's heading.
+local function ReadQuests()
+    local list = {}
+    local zoneOnly = db.questZoneOnly ~= false
+    local here = ZoneName():lower()
+    local heading -- zone heading the next quests sit under
+    local function add(title, zone, objectives)
+        local kills, left = {}, false
+        for _, o in ipairs(objectives) do
+            if o.type == "monster" and o.text and o.text ~= "" then
+                kills[#kills + 1] = o
+                if not o.done then left = true end
+            end
+        end
+        if not left then return end -- no kill objectives, or all of them done
+        if zoneOnly and zone and here ~= "" and zone:lower() ~= here then return end
+        list[#list + 1] = { title = title, objectives = kills }
+    end
+    if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetQuestObjectives then
+        for i = 1, C_QuestLog.GetNumQuestLogEntries() do
+            local info = C_QuestLog.GetInfo(i)
+            if info and info.isHeader then
+                heading = info.title
+            elseif info and not info.isHidden and info.questID then
+                local objectives = {}
+                for _, o in ipairs(C_QuestLog.GetQuestObjectives(info.questID) or {}) do
+                    objectives[#objectives + 1] = { text = o.text, type = o.type, done = o.finished,
+                        have = o.numFulfilled, need = o.numRequired }
+                end
+                add(info.title, heading, objectives)
+            end
+        end
+    elseif GetNumQuestLogEntries then -- older quest log functions
+        for i = 1, GetNumQuestLogEntries() do
+            local title, _, _, isHeader = GetQuestLogTitle(i)
+            if title and isHeader then
+                heading = title
+            elseif title then
+                local objectives = {}
+                for j = 1, GetNumQuestLeaderBoards(i) or 0 do
+                    local text, otype, done = GetQuestLogLeaderBoard(j, i)
+                    objectives[#objectives + 1] = { text = text, type = otype, done = done }
+                end
+                add(title, heading, objectives)
+            end
+        end
+    end
+    return list
+end
+
+local function QuestRow(i)
+    local row = qRows[i]
+    if row then return row end
+    row = CreateFrame("Button", nil, qContent)
+    row:SetHeight(QUEST_ROW_H)
+    row:SetPoint("TOPLEFT", 0, -(i - 1) * QUEST_ROW_H)
+    row:SetPoint("TOPRIGHT", 0, -(i - 1) * QUEST_ROW_H)
+    row.hl = row:CreateTexture(nil, "HIGHLIGHT")
+    row.hl:SetAllPoints()
+    row.hl:SetColorTexture(1, 1, 1, 0.08)
+    row.sel = row:CreateTexture(nil, "BACKGROUND")
+    row.sel:SetAllPoints()
+    row.sel:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.18)
+    row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.text:SetPoint("LEFT", 4, 0)
+    row.text:SetPoint("RIGHT", -40, 0)
+    row.text:SetJustifyH("LEFT")
+    row.text:SetWordWrap(false)
+    row.count = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.count:SetPoint("RIGHT", -2, 0)
+    row:SetScript("OnEnter", function(self)
+        if not self.mob then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(self.mob)
+        GameTooltip:AddLine("Click to search for it.", 0.8, 0.8, 0.8)
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", GameTooltip_Hide)
+    row:SetScript("OnClick", function(self)
+        if self.mob then SetSearch(self.mob) end
+    end)
+    qRows[i] = row
+    return row
+end
+
+local function RefreshQuests()
+    if not quests:IsShown() then return end
+    local list = ReadQuests()
+    local n = 0
+    local current = db.name and db.name:lower()
+    for _, q in ipairs(list) do
+        n = n + 1
+        local row = QuestRow(n)
+        row.mob = nil
+        row:EnableMouse(false)
+        row.sel:Hide()
+        row.text:SetPoint("LEFT", 4, 0)
+        row.text:SetText(q.title)
+        row.text:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+        row.count:SetText("")
+        row:Show()
+        for _, o in ipairs(q.objectives) do
+            n = n + 1
+            row = QuestRow(n)
+            local name = ObjectiveName(o.text)
+            local have, need = o.have, o.need
+            if not (have and need) then
+                local a, b = o.text:match("(%d+)%s*/%s*(%d+)")
+                have, need = tonumber(a), tonumber(b)
+            end
+            -- Kill objectives are clickable; others are shown for tracking
+            row.mob = (o.type == "monster" and not o.done and name ~= "") and name or nil
+            row:EnableMouse(row.mob ~= nil)
+            row.sel:SetShown(row.mob ~= nil and current == name:lower())
+            row.text:SetPoint("LEFT", 14, 0)
+            row.text:SetText((o.done and "|TInterface\\RaidFrame\\ReadyCheck-Ready:12|t " or "") .. name)
+            if o.done then row.text:SetTextColor(0.3, 1, 0.3)
+            elseif row.mob then row.text:SetTextColor(1, 1, 1)
+            else row.text:SetTextColor(0.65, 0.8, 0.95) end
+            row.count:SetText((have and need and need > 1) and (have .. "/" .. need) or "")
+            row.count:SetTextColor(o.done and 0.3 or 0.85, o.done and 1 or 0.85, o.done and 0.3 or 0.85)
+            row:Show()
+        end
+    end
+    for i = n + 1, #qRows do qRows[i]:Hide() end
+    qContent:SetHeight(math.max(1, n * QUEST_ROW_H))
+    if #list > 0 then qHint:SetText("Click a mob to search for it.")
+    elseif db.questZoneOnly ~= false and ZoneName() ~= "" then qHint:SetText("No kill quests in " .. ZoneName() .. ".")
+    else qHint:SetText("No kill quests in your log.") end
+end
+
+local function ApplyZoneBtn()
+    if db.questZoneOnly ~= false then
+        zoneBtn.text:SetText("This zone")
+        zoneBtn:SetBackdropColor(0.30, 0.23, 0.07, 1)
+        zoneBtn:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
+        zoneBtn.text:SetTextColor(1, 0.85, 0.35)
+    else
+        zoneBtn.text:SetText("All zones")
+        zoneBtn:SetBackdropColor(0.10, 0.11, 0.14, 1)
+        zoneBtn:SetBackdropBorderColor(0.35, 0.35, 0.35, 1)
+        zoneBtn.text:SetTextColor(0.75, 0.75, 0.75)
+    end
+end
+zoneBtn:SetScript("OnClick", function()
+    db.questZoneOnly = db.questZoneOnly == false
+    ApplyZoneBtn()
+    RefreshQuests()
+end)
+zoneBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine(db.questZoneOnly ~= false and "Showing kill quests in this zone" or "Showing kill quests in all zones")
+    GameTooltip:AddLine("Click to switch.", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end)
+zoneBtn:SetScript("OnLeave", GameTooltip_Hide)
+
+local questQueued
+local function QueueQuests()
+    if questQueued or not quests:IsShown() then return end
+    questQueued = true
+    C_Timer.After(0.2, function()
+        questQueued = nil
+        RefreshQuests()
+    end)
+end
+
+local function ShowQuests(show)
+    db.questsShown = show and true or false
+    quests:SetShown(show)
+    if show then ApplyZoneBtn() RefreshQuests() end
+end
+local function ToggleQuests() ShowQuests(not quests:IsShown()) end
+
+qClose:SetScript("OnClick", function() ShowQuests(false) end)
+edit:HookScript("OnTextChanged", QueueQuests) -- keeps the current search highlighted
+questBtn:SetScript("OnClick", ToggleQuests)
+questBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Quests")
+    GameTooltip:AddLine("Your quest mobs. Click one to search for it.", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end)
+questBtn:SetScript("OnLeave", GameTooltip_Hide)
+
 ----------------------------------------------------------------------
 -- Clear: marker off, target cleared, everything reset to defaults
 ----------------------------------------------------------------------
@@ -1158,6 +1574,7 @@ end)
 local function ApplyLock()
     lockBtn:SetText(db.locked and "Unlock" or "Lock")
     grip:SetShown(not db.locked)
+    qGrip:SetShown(not db.locked)
 end
 
 lockBtn:SetScript("OnClick", function()
@@ -1191,7 +1608,8 @@ grip:SetScript("OnMouseUp", function()
 end)
 grip:SetScript("OnHide", function() grip:SetScript("OnUpdate", nil) end)
 f:SetScript("OnSizeChanged", QueueRefresh)
-f:SetScript("OnHide", function() picker:Hide(); recent:Hide(); settings:Hide() end)
+f:SetScript("OnHide", function() picker:Hide(); recent:Hide(); settings:Hide(); ApplyWalk() end)
+f:SetScript("OnShow", ApplyWalk)
 
 local function ShowWindow(show)
     if InCombatLockdown() then Print("Can't show/hide during combat.") return end
@@ -1291,7 +1709,7 @@ local events = CreateFrame("Frame")
 for _, e in ipairs({ "ADDON_LOADED", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
     "PLAYER_TARGET_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
     "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "RAID_TARGET_UPDATE",
-    "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED" }) do
+    "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA", "PLAYER_LOGIN", "UPDATE_BINDINGS" }) do
     events:RegisterEvent(e)
 end
 
@@ -1320,6 +1738,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         ApplySound()
         ApplyExact()
         UpdateSettings()
+        if db.questSize then
+            quests:SetSize(math.max(Q_MIN_W, math.min(Q_MAX_W, db.questSize[1])), math.max(Q_MIN_H, math.min(Q_MAX_H, db.questSize[2])))
+        end
+        if db.questsShown then ShowQuests(true) end
         if db.name then
             local saved = db.name
             db.name = nil
@@ -1350,6 +1772,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         if settings:IsShown() then RebuildSpellList() end
         UpdateSettings()
         QueueRefresh()
+    elseif event == "PLAYER_LOGIN" then
+        ApplyWalk() -- settings like Click-to-Move are loaded by now
+    elseif event == "UPDATE_BINDINGS" then
+        UpdateSettings()
+    elseif event == "QUEST_LOG_UPDATE" or event == "ZONE_CHANGED_NEW_AREA" then
+        QueueQuests()
     elseif event == "PLAYER_REGEN_DISABLED" then
         listHeader:SetText("Nearby: paused in combat")
     elseif event == "PLAYER_REGEN_ENABLED" then
@@ -1366,6 +1794,33 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         QueueRefresh()
     end
 end)
+
+-- Out-of-range tint: while Find reads "Cast <spell>", check the spell's range
+-- on your target a few times a second. Unknown range (or a hidden answer) = no tint.
+local function SpellOutOfRange(spell)
+    local ok, inRange
+    if C_Spell and C_Spell.IsSpellInRange then
+        ok, inRange = pcall(C_Spell.IsSpellInRange, spell, "target")
+    elseif IsSpellInRange then
+        ok, inRange = pcall(IsSpellInRange, spell, "target")
+    end
+    if not ok or inRange == nil or IsSecret(inRange) then return false end
+    return inRange == false or inRange == 0
+end
+
+local function UpdateRangeTint()
+    local spell = CastSpellName()
+    local casting = spell and btn:GetText() == "Cast " .. spell
+    local out = casting and SpellOutOfRange(spell) or false
+    if btn.outOfRange:IsShown() ~= out then
+        btn.outOfRange:SetShown(out)
+        local fs = btn:GetFontString()
+        if fs then
+            if out then fs:SetTextColor(1, 0.45, 0.45) else fs:SetTextColor(1, 0.82, 0) end
+        end
+    end
+end
+C_Timer.NewTicker(0.2, function() if db and f:IsShown() then UpdateRangeTint() end end)
 
 -- Once a second: hide a dead target's leftover portrait marker, and catch
 -- changes WoW sends no event for (a marked mob dying, names loading late).
@@ -1388,6 +1843,7 @@ local function PrintHelp()
     print("  |cffffd100/tfind minimap|r  show or hide the minimap button")
     print("  |cffffd100/tfind reset|r  window back to center, default size")
     print("  |cffffd100/tfind settings|r  open settings (also the gear icon): cast spell")
+    print("  |cffffd100/tfind quests|r  show or hide your quest mobs (also the ! icon): click one to search")
     print("  Find: targets the closest match and places your marker. With a cast spell set,")
     print("    the next press casts it (the button shows \"Cast <spell>\").")
     print("  Clear: removes the marker, clears the target and resets everything.")
@@ -1397,7 +1853,7 @@ local function PrintHelp()
     print("  Drag the bottom-right corner to resize. The list needs nameplates on.")
 end
 
-local COMMANDS = { [""] = true, help = true, exact = true, lock = true, minimap = true, reset = true, settings = true }
+local COMMANDS = { [""] = true, help = true, exact = true, lock = true, minimap = true, reset = true, settings = true, quests = true }
 
 SLASH_KOOTSTARGETFINDER1 = "/tfind"
 SLASH_KOOTSTARGETFINDER2 = "/ktf"
@@ -1420,6 +1876,9 @@ SlashCmdList.KOOTSTARGETFINDER = function(msg)
     elseif cmd == "settings" then
         if not f:IsShown() then ShowWindow(true) end
         ToggleSettings()
+    elseif cmd == "quests" then
+        if not f:IsShown() then ShowWindow(true) end
+        ToggleQuests()
     elseif cmd == "lock" then
         lockBtn:Click()
     elseif cmd == "minimap" then
@@ -1428,7 +1887,8 @@ SlashCmdList.KOOTSTARGETFINDER = function(msg)
         Print("Minimap button: " .. (db.hideMinimap and "hidden" or "shown"))
     elseif cmd == "reset" then
         if InCombatLockdown() then Print("Can't move during combat.") return end
-        db.pos, db.size = nil, nil
+        db.pos, db.size, db.questSize = nil, nil, nil
+        quests:SetSize(DEFAULT_W, Q_DEFAULT_H)
         f:ClearAllPoints()
         f:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
         f:SetSize(DEFAULT_W, DEFAULT_H)

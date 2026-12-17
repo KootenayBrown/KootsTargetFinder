@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.27.0
+
+New: Quests panel
+- Click the ! icon at the bottom right (or type /tfind quests) to open a Quests panel under the window.
+- Lists the kill objectives of your quests, with live progress (for example "Kobold Vermin 4/10"). Finished kills turn green with a check; quests whose kills are all done drop off the list.
+- Click a mob to put its name in the search box, then press Find. The mob you're searching for is highlighted.
+- Shows your current zone by default and switches automatically when you change zones. The "This zone" button switches to "All zones".
+- Kill objectives only: item objectives and quests without a "slay" objective are left out.
+- Has its own resize corner. Its size is saved, it moves with the main window, and the corner hides when the window is locked.
+
+New: Walk to target
+- "Walk to target with my Interact key" option in Settings. While the window is open, the game's Click-to-Move is turned on, so your Interact With Target key walks you to the found mob, then loots it, then skins it on the next presses.
+- Your own Click-to-Move setting comes back when you close the window or turn the option off. Keyboard movement is not affected.
+- Settings shows the key you bound to Interact With Target, or where to set one (Keybindings > Targeting > Interact With Target).
+- After Find, a hint reads "Press <your key> to walk there".
+
+New: Ping on Find
+- "Ping the mob when Find targets it" option in Settings. Find pings the mob on the press that finds it (not on every spam click), live mobs only. Works solo.
+
+New: Background opacity
+- Slider at the bottom of Settings (20% to 100%). Fades the backgrounds of the main window, Quests and Settings panels so you can see the world through them. Text, buttons, icons and borders stay sharp.
+
+Changes
+- When Find reads "Cast <spell>" and the mob is out of that spell's range, the button turns dim red.
+- Settings opens on the left side of the main window, so it never covers the Quests panel.
+- Clearer nameplate messages: "Nameplates off" only shows when your nameplates are switched off. With nameplates on but no mobs close by, it says "No mobs in view: move closer, or type the start of the name."
+- New command: /tfind quests
+
 ## 1.25.2
 - New cast toggle next to Clear: shows your cast spell's icon. Click it to turn casting on Find on or off without opening Settings (gold border = on, grey icon = off). With no spell chosen, it opens Settings.
 - The gear moved from the title bar to the bottom right corner, beside the resize grip.
