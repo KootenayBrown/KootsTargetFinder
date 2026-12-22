@@ -90,6 +90,8 @@ local function StylePanel(frame)
     frame:SetBackdrop(PANEL)
     frame:SetBackdropColor(BG[1], BG[2], BG[3], PanelAlpha())
     frame:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 0.9)
+    -- Drop-down lists stay solid whatever the opacity slider says, so what's under them can't show through
+    if frame.solid then frame:SetBackdropColor(BG[1], BG[2], BG[3], 1) end
 end
 StylePanel(f)
 
@@ -116,6 +118,8 @@ local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 title:SetPoint("LEFT", logo, "RIGHT", 5, 0)
 title:SetText("Koot's Target Finder")
 title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+local titleVer = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+titleVer:SetPoint("LEFT", title, "RIGHT", 5, 0)
 
 local divider = f:CreateTexture(nil, "ARTWORK")
 divider:SetHeight(1)
@@ -143,6 +147,18 @@ exactBtn:GetHighlightTexture():SetVertexColor(1, 1, 1, 0.08)
 
 -- Speaker: which sound plays when a match is found
 local soundBtn = CreateFrame("Button", nil, f)
+-- The version after the title: full ("v1.28.0-test2"), else without the test number, else hidden,
+-- whichever fits before the title bar's buttons at the window's current width.
+local function FitTitleVersion()
+    local used = 9 + 16 + 5 + title:GetStringWidth() + 5        -- logo and title
+    local buttons = (f:GetRight() and soundBtn:GetLeft()) and (f:GetRight() - soundBtn:GetLeft()) or 154
+    local room = f:GetWidth() - used - buttons - 4
+    for _, text in ipairs({ "v" .. VERSION, "v" .. tostring(VERSION):gsub("%-test%d+$", "") }) do
+        titleVer:SetText(text)
+        if titleVer:GetStringWidth() <= room then titleVer:Show() return end
+    end
+    titleVer:Hide()
+end
 soundBtn:SetSize(16, 16)
 soundBtn:SetPoint("RIGHT", exactBtn, "LEFT", -5, 0)
 soundBtn.icon = soundBtn:CreateTexture(nil, "ARTWORK")
@@ -324,22 +340,23 @@ grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
 local function FullName(unit)
     local ok, first, second = pcall(UnitName, unit)
     if not ok or not first or IsSecret(first) then return nil end
-    local best = first
-    local function consider(v)
-        if type(v) == "string" and not IsSecret(v) and #v > #best and v:sub(1, #first) == first then
-            best = v
-        end
+    if not UnitIsPlayer(unit) then return first end
+    -- Keep the longest name that starts with the first name. Written out in full
+    -- (no helper function) so each scan makes less throwaway memory.
+    local best, n = first, #first
+    if type(second) == "string" and second ~= "" and not IsSecret(second) then
+        best = first .. " " .. second
     end
-    if UnitIsPlayer(unit) then
-        if type(second) == "string" and not IsSecret(second) and second ~= "" then
-            consider(first .. " " .. second)
-        end
-        local okG, g = pcall(GetUnitName, unit, true)
-        if okG and type(g) == "string" and not IsSecret(g) then consider((g:gsub("%-", " "))) end
-        local okF, fn, fs = pcall(UnitFullName, unit)
-        if okF and type(fn) == "string" and not IsSecret(fn) then
-            consider(fn)
-            if type(fs) == "string" and not IsSecret(fs) and fs ~= "" then consider(fn .. " " .. fs) end
+    local okG, g = pcall(GetUnitName, unit, true)
+    if okG and type(g) == "string" and not IsSecret(g) and #g > #best and g:sub(1, n) == first then
+        best = (g:gsub("%-", " "))
+    end
+    local okF, fn, fs = pcall(UnitFullName, unit)
+    if okF and type(fn) == "string" and not IsSecret(fn) then
+        if #fn > #best and fn:sub(1, n) == first then best = fn end
+        if type(fs) == "string" and fs ~= "" and not IsSecret(fs) and #fn + 1 + #fs > #best
+            and fn:sub(1, n) == first then
+            best = fn .. " " .. fs
         end
     end
     return best
@@ -360,6 +377,98 @@ local function UnitMatches(unit)
     local guild = UnitIsPlayer(unit) and GetGuildInfo(unit) or nil
     if IsSecret(guild) then guild = nil end
     return name, guild
+end
+
+----------------------------------------------------------------------
+-- Quest objective -> mob
+-- Objective text often isn't the mob's name: "Servants of Grol Freed" is
+-- killed as "Servant of Grol". A quest click starts a quest hunt: the addon
+-- looks at the mobs in view and searches the real name of the one that counts.
+--   1. The mob's tooltip lists the objective (the game's own link), else
+--   2. every word of the mob's name is in the objective (plurals allowed).
+----------------------------------------------------------------------
+local questHunt  -- { text = objective without the count, label = shown name, resolved, how }
+local SetSearch  -- defined under Search
+local QM = {}    -- quest matching helpers (one table: the file is near Lua's 200-locals limit)
+
+-- Lowercase, no counts, no brackets or dashes, single spaces
+function QM.Norm(s)
+    s = s:lower():gsub("%d+%s*/%s*%d+", " "):gsub("[%(%)%[%]:%-]", " ")
+    return Trim(s:gsub("%s+", " "))
+end
+
+function QM.Words(s)
+    local list = {}
+    for w in s:lower():gmatch("[^%s,:;%.!%?%(%)%[%]]+") do list[#list + 1] = w end
+    return list
+end
+
+-- Same word, allowing the plural forms quests use
+function QM.SameWord(a, b)
+    if a == b then return true end
+    if #a > #b then a, b = b, a end -- a: the shorter one
+    if b == a .. "s" or b == a .. "es" then return true end
+    if a:sub(-1) == "y" and b == a:sub(1, -2) .. "ies" then return true end
+    if a:sub(-1) == "f" and b == a:sub(1, -2) .. "ves" then return true end
+    if a:sub(-2) == "fe" and b == a:sub(1, -3) .. "ves" then return true end
+    if #a == #b and a:sub(-3) == "man" and b == a:sub(1, -4) .. "men" then return true end
+    if #a == #b and b:sub(-3) == "man" and a == b:sub(1, -4) .. "men" then return true end
+    return false
+end
+
+-- How many words of the mob's name are all found in the objective (nil = not all)
+function QM.NameFits(name, objective)
+    local nameWords, objWords = QM.Words(name), QM.Words(objective)
+    if #nameWords == 0 or (#nameWords == 1 and #nameWords[1] <= 3) then return nil end
+    for _, nw in ipairs(nameWords) do
+        local hit = false
+        for _, ow in ipairs(objWords) do
+            if QM.SameWord(nw, ow) then hit = true break end
+        end
+        if not hit then return nil end
+    end
+    return #nameWords
+end
+
+-- Does the unit's tooltip list this objective (a quest line under its name)?
+function QM.TooltipHas(unit, objective)
+    if not C_TooltipInfo or not C_TooltipInfo.GetUnit then return false end
+    local ok, data = pcall(C_TooltipInfo.GetUnit, unit)
+    if not ok or type(data) ~= "table" or type(data.lines) ~= "table" then return false end
+    local want = QM.Norm(objective)
+    if want == "" then return false end
+    for i = 2, #data.lines do -- line 1 is the mob's name
+        local t = data.lines[i] and data.lines[i].leftText
+        if type(t) == "string" and not IsSecret(t) and QM.Norm(t) == want then return true end
+    end
+    return false
+end
+
+-- The real name of a mob in view that counts for the hunt, and how it was found.
+-- Each mob's tooltip is read once per hunt (hunt.checked), not on every re-check.
+function QM.Resolve(hunt)
+    local bestName, bestScore = nil, 0
+    hunt.checked = hunt.checked or {}
+    local function check(unit)
+        if not UnitExists(unit) or UnitIsPlayer(unit) or UnitIsDead(unit) then return end
+        local name = FullName(unit)
+        if not name then return end
+        local guid = UnitGUID(unit)
+        if IsSecret(guid) then guid = nil end
+        if not (guid and hunt.checked[guid]) then
+            if guid then hunt.checked[guid] = true end
+            if QM.TooltipHas(unit, hunt.text) then return name end
+        end
+        local score = QM.NameFits(name, hunt.text)
+        if score and score > bestScore then bestName, bestScore = name, score end
+    end
+    for i = 1, 40 do
+        local name = check("nameplate" .. i)
+        if name then return name, "quest" end
+    end
+    local name = check("target")
+    if name then return name, "quest" end
+    if bestName then return bestName, "name" end
 end
 
 ----------------------------------------------------------------------
@@ -449,14 +558,28 @@ local function TargetTerm()
     return m.isPlayer and (m.name:match("^(%S+)") or m.name) or m.name
 end
 
+-- Find/Mark: a target you pick yourself after the last search (guid). Find marks it and
+-- makes its name the search. Typing a new search drops the pick, so Find searches again.
+local pick = { guid = nil, findAt = 0, mark = false, adopt = false }
+
 local function UpdateMacros()
     if InCombatLockdown() or not db then return end
     local idx = TargetMarkerIndex()
 
+    -- Your own pick, alive, not already what the search finds: Find marks it
+    local tg = TargetGUID()
+    pick.mark = (pick.guid ~= nil and tg == pick.guid and not UnitIsDead("target")
+        and UnitMatches("target") == nil) and true or false
+
     -- Find: [take marker off a non-matching old target] /cleartarget /target <term> [/tm marker]
     -- Once your target matches and wears your marker, Find casts your spell instead.
     local label = "Find"
-    if db.name then
+    if pick.mark then
+        label = "Mark"
+        local macro = db.marker > 0 and ("/tm [exists] !" .. db.marker) or "/stopmacro" -- !: add only
+        if db.pingOnFind then macro = macro .. "\n/ping [@target,exists,nodead]" end
+        if btn:GetAttribute("macrotext") ~= macro then btn:SetAttribute("macrotext", macro) end
+    elseif db.name then
         local macro
         local targetMatches = UnitMatches("target") ~= nil
         local marked = db.marker == 0 or idx == db.marker
@@ -472,7 +595,9 @@ local function UpdateMacros()
                 macro = "/tm " .. idx .. "\n" .. macro
             end
             if db.marker > 0 and not (idx == db.marker and targetMatches) then
-                macro = macro .. "\n/tm [exists] " .. db.marker -- [exists]: no error on a miss
+                -- [exists]: no error on a miss. !: add only, so a mob already wearing it keeps it
+                -- (a plain /tm switches it off when Find lands on the same marked mob again)
+                macro = macro .. "\n/tm [exists] !" .. db.marker
             end
             -- Ping on Find: only on the press that finds it (not on every spam), live mobs only
             if db.pingOnFind and not targetMatches then
@@ -485,8 +610,18 @@ local function UpdateMacros()
     end
     if btn:GetText() ~= label then btn:SetText(label) end -- shows what the next press does
 
-    -- Clear: [take the target's marker off] /cleartarget
-    local clear = idx and ("/tm " .. idx .. "\n/cleartarget") or "/cleartarget"
+    -- Clear: take your marker off wherever it is, then /cleartarget. A marker is on one unit
+    -- at a time, so "/tm [@player] !N" pulls it onto you (your selection doesn't change)
+    -- and "/tm [@player] N" switches it off you. Covers your marker, the one Find last
+    -- placed and the one on your target.
+    local clear, done = "", {}
+    for _, n in ipairs({ db.marker, markedIndex, idx }) do
+        if n and n > 0 and not done[n] then
+            done[n] = true
+            clear = clear .. "/tm [@player] !" .. n .. "\n/tm [@player] " .. n .. "\n"
+        end
+    end
+    clear = clear .. "/cleartarget"
     if clearBtn:GetAttribute("macrotext") ~= clear then clearBtn:SetAttribute("macrotext", clear) end
 end
 
@@ -571,9 +706,28 @@ end
 
 -- Scan nameplates and your target for matches, redraw, rebuild the macros.
 -- Out of combat only: NPC names are hidden from addons during combat.
+local spare = {} -- reused result tables, so the scan makes no new garbage
+local function Entry(unit, name, guild, guid, isPlayer)
+    local e = table.remove(spare) or {}
+    e.unit, e.name, e.guild, e.guid, e.isPlayer = unit, name, guild, guid, isPlayer
+    return e
+end
 local function Refresh()
     if not db or InCombatLockdown() then return end
-    wipe(found)
+    -- closed window with no search: nothing to show and nothing for Find to do, so no scan.
+    -- (With a search, the scan still runs: a keybound Find works with the window closed.)
+    if not db.name and not f:IsShown() then UpdateMacros() return end -- (Mark still works keybound)
+    -- Quest hunt not matched to a mob yet: once one that counts is in view, search its real name.
+    -- Looked for at most once a second (the click itself looks right away).
+    if questHunt and not questHunt.resolved and GetTime() >= (questHunt.nextAt or 0) then
+        questHunt.nextAt = GetTime() + 1
+        local name, how = QM.Resolve(questHunt)
+        if name then
+            questHunt.resolved, questHunt.how = name, how
+            if name ~= db.name then SetSearch(name, nil, true) return end -- SetSearch refreshes
+        end
+    end
+    for i = #found, 1, -1 do spare[#spare + 1] = found[i]; found[i] = nil end
     plateCount = 0
     if db.name then
         local targetGUID = TargetGUID()
@@ -587,8 +741,7 @@ local function Refresh()
                     local guid = UnitGUID(unit)
                     if IsSecret(guid) then guid = nil end
                     if guid and guid == targetGUID then hasTarget = true end
-                    found[#found + 1] = { unit = unit, name = name, guild = guild, guid = guid,
-                        isPlayer = UnitIsPlayer(unit) }
+                    found[#found + 1] = Entry(unit, name, guild, guid, UnitIsPlayer(unit))
                 end
             end
         end
@@ -596,8 +749,7 @@ local function Refresh()
         if not hasTarget then
             local name, guild = UnitMatches("target")
             if name then
-                found[#found + 1] = { unit = "target", name = name, guild = guild, guid = targetGUID,
-                    isPlayer = UnitIsPlayer("target") }
+                found[#found + 1] = Entry("target", name, guild, targetGUID, UnitIsPlayer("target"))
             end
         end
         table.sort(found, ByName)
@@ -728,9 +880,12 @@ end
 ----------------------------------------------------------------------
 -- Search
 ----------------------------------------------------------------------
-local function SetSearch(text, fromBox)
+-- keepHunt: the search comes from a quest hunt (anything else ends the hunt)
+function SetSearch(text, fromBox, keepHunt)
     text = Trim(text)
     if text == "" then return end
+    if not keepHunt then questHunt = nil end
+    pick.guid = nil -- a new search: Find searches, even with something targeted
     local key = tostring(db.exact) .. "|" .. text
     if key == appliedKey then return end
     if InCombatLockdown() then
@@ -773,16 +928,19 @@ edit:SetScript("OnEnterPressed", function(self)
     SetSearch(self:GetText(), true)
     self:ClearFocus()
 end)
-edit:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+-- (Escape in the search box: set under the recent-searches list)
 edit:SetScript("OnEditFocusLost", function(self) SetSearch(self:GetText(), true) end)
 
 -- Recent searches: arrow in the search box opens the last 5 searches that found something
-local recent = CreateFrame("Frame", nil, f, "BackdropTemplate")
+local recent = CreateFrame("Frame", "KootsTargetFinderRecentList", f, "BackdropTemplate")
 recent:SetPoint("TOPLEFT", edit, "BOTTOMLEFT", -6, -2)
 recent:SetPoint("TOPRIGHT", edit, "BOTTOMRIGHT", 2, -2)
 recent:SetFrameStrata("DIALOG")
+recent.solid = true
 StylePanel(recent)
 recent:Hide()
+if UISpecialFrames then table.insert(UISpecialFrames, "KootsTargetFinderRecentList") end -- Escape closes it
+edit:SetScript("OnEscapePressed", function(self) recent:Hide() self:ClearFocus() end)
 local recentRows = {}
 for i = 1, MAX_RECENT + 1 do -- last row: "Clear history"
     local b = CreateFrame("Button", nil, recent)
@@ -836,9 +994,11 @@ recentBtn:SetScript("OnLeave", GameTooltip_Hide)
 -- (Secure buttons fire on mouse down and up; findBusy makes one click count once.)
 local findPlaced, findRemoved, findBusy
 btn:HookScript("PreClick", function(self)
+    pick.findAt = GetTime() -- target changes from this press aren't your own pick
     if findBusy then return end
+    pick.adopt = pick.mark
     local m = self:GetAttribute("macrotext") or ""
-    findPlaced = tonumber(m:match("/tm %[exists%] (%d)"))
+    findPlaced = tonumber(m:match("/tm %[exists%] !?(%d)"))
     findRemoved = m:match("^/tm %d") ~= nil
 end)
 btn:HookScript("PostClick", function()
@@ -852,6 +1012,12 @@ btn:HookScript("PostClick", function()
             markedGUID, markedIndex = g, findPlaced
         end
         findPlaced, findRemoved = nil, nil
+        -- Mark press: your pick's name becomes the search (players too)
+        if pick.adopt then
+            pick.adopt = false
+            local name = UnitExists("target") and FullName("target")
+            if name then SetSearch(name) CheckTarget() end
+        end
         if db.name and not UnitExists("target") then
             if plateCount == 0 and not db.exact then
                 -- /target only matches the start of a name; without nameplates
@@ -872,12 +1038,14 @@ end)
 ----------------------------------------------------------------------
 -- Marker picker
 ----------------------------------------------------------------------
-local picker = CreateFrame("Frame", nil, f, "BackdropTemplate")
+local picker = CreateFrame("Frame", "KootsTargetFinderMarkerList", f, "BackdropTemplate")
 picker:SetSize(9 * 24 + 10, 34)
 picker:SetPoint("TOPRIGHT", markerBtn, "BOTTOMRIGHT", 4, -4)
 picker:SetFrameStrata("DIALOG")
+picker.solid = true
 StylePanel(picker)
 picker:Hide()
+if UISpecialFrames then table.insert(UISpecialFrames, "KootsTargetFinderMarkerList") end -- Escape closes it
 
 local function ApplyMarker()
     markerBtn.icon:SetTexture(MarkerTexture(db.marker))
@@ -977,9 +1145,6 @@ local sTitle = settings:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 sTitle:SetPoint("TOPLEFT", 10, -9)
 sTitle:SetText("Settings")
 sTitle:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-local sVersion = settings:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-sVersion:SetPoint("LEFT", sTitle, "RIGHT", 6, 0)
-sVersion:SetText("v" .. VERSION)
 local sClose = CreateFrame("Button", nil, settings, "UIPanelCloseButton")
 sClose:SetPoint("TOPRIGHT", -2, -2)
 sClose:SetScript("OnClick", function() settings:Hide() end)
@@ -1094,14 +1259,14 @@ alphaSlider:SetObeyStepOnDrag(true)
 
 local function ApplyOpacity()
     local a = PanelAlpha()
-    for _, p in ipairs(panels) do p:SetBackdropColor(BG[1], BG[2], BG[3], a) end
+    for _, p in ipairs(panels) do p:SetBackdropColor(BG[1], BG[2], BG[3], p.solid and 1 or a) end
     alphaLabel:SetText(("Background opacity: %d%%"):format(math.floor(a * 100 + 0.5)))
 end
 local syncingSlider -- true while the addon itself moves the slider
 alphaSlider:SetScript("OnValueChanged", function(_, value)
     if not db or syncingSlider then return end
-    value = math.floor(value * 20 + 0.5) / 20 -- steps of 5%
-    db.bgAlpha = math.max(MIN_ALPHA, math.min(MAX_ALPHA, value))
+    value = math.max(MIN_ALPHA, math.min(MAX_ALPHA, math.floor(value * 20 + 0.5) / 20)) -- steps of 5%
+    db.bgAlpha = value
     ApplyOpacity()
 end)
 typed:SetAutoFocus(false)
@@ -1265,7 +1430,10 @@ gearBtn:SetScript("OnLeave", GameTooltip_Hide)
 -- Quest sidekick: your quests' objectives, click a mob to search for it
 ----------------------------------------------------------------------
 local QUEST_ROW_H = 18
-local Q_MIN_W, Q_MIN_H, Q_MAX_W, Q_MAX_H = 200, 150, 480, 640
+-- Width: never narrower than the main window, wide enough for long names at most.
+-- Height: only as tall as the lines it shows (up to 15, then it scrolls), never taller.
+local Q_MAX_W, Q_MAX_LINES, Q_MIN_LINES = 480, 15, 3
+local Q_CHROME = 48 + 22 -- title, hint and divider above the list, grip below it
 local quests = CreateFrame("Frame", "KootsTargetFinderQuests", f, "BackdropTemplate")
 local Q_DEFAULT_H = 220
 quests:SetSize(DEFAULT_W, Q_DEFAULT_H)
@@ -1308,6 +1476,22 @@ qContent:SetSize(210, 1)
 qScroll:SetScrollChild(qContent)
 quests:SetScript("OnSizeChanged", function(self) qContent:SetWidth(math.max(1, self:GetWidth() - 36)) end)
 
+local questLines = 0 -- lines in the list right now
+local function QuestBounds()
+    local minW = f:GetWidth()
+    local maxW = math.max(minW, Q_MAX_W)
+    local maxH = Q_CHROME + math.min(questLines, Q_MAX_LINES) * QUEST_ROW_H
+    local minH = Q_CHROME + math.min(questLines, Q_MIN_LINES) * QUEST_ROW_H
+    return minW, maxW, minH, maxH
+end
+-- size the panel from the size you chose (saved), within what its content allows
+local function ClampQuests(w, h)
+    local minW, maxW, minH, maxH = QuestBounds()
+    w = w or (db and db.questSize and db.questSize[1]) or DEFAULT_W
+    h = h or (db and db.questSize and db.questSize[2]) or Q_DEFAULT_H
+    quests:SetSize(math.max(minW, math.min(maxW, w)), math.max(minH, math.min(maxH, h)))
+end
+
 -- Resize grip for the quest panel (works like the window's: only dragging counts)
 local qGrip = CreateFrame("Button", nil, quests)
 qGrip:SetSize(16, 16)
@@ -1324,20 +1508,33 @@ qGrip:SetScript("OnMouseDown", function()
         local x, y = GetCursorPosition()
         local w = startW + (x - startX) / scale
         local h = startH - (y - startY) / scale
-        quests:SetSize(math.max(Q_MIN_W, math.min(Q_MAX_W, w)), math.max(Q_MIN_H, math.min(Q_MAX_H, h)))
+        local minW, maxW, minH, maxH = QuestBounds()
+        quests:SetSize(math.max(minW, math.min(maxW, w)), math.max(minH, math.min(maxH, h)))
     end)
 end)
 qGrip:SetScript("OnMouseUp", function()
+    if not qGrip:GetScript("OnUpdate") then return end
     qGrip:SetScript("OnUpdate", nil)
     db.questSize = { quests:GetWidth(), quests:GetHeight() }
 end)
 qGrip:SetScript("OnHide", function() qGrip:SetScript("OnUpdate", nil) end)
 local qRows = {}
 
--- "Kobold Miner slain: 3/10" or "3/10 Kobold Miner slain" -> "Kobold Miner"
+-- Words that end a kill objective but aren't part of the mob's name
+QM.VERBS = { slain = true, killed = true, freed = true, defeated = true, destroyed = true,
+    rescued = true, released = true, captured = true, cleansed = true, cured = true, healed = true,
+    banished = true, tamed = true, questioned = true, awoken = true }
+
+-- Objective without its count: "3/10 Kobold Miner slain" -> "Kobold Miner slain"
+function QM.ObjectiveText(text)
+    return Trim(text:gsub("^%s*%d+%s*/%s*%d+%s*", ""):gsub("%s*:?%s*%d+%s*/%s*%d+%s*$", ""))
+end
+
+-- "Kobold Miner slain: 3/10" -> "Kobold Miner", "1/3 Servants of Grol Freed" -> "Servants of Grol"
 local function ObjectiveName(text)
-    local name = text:gsub("^%s*%d+%s*/%s*%d+%s*", ""):gsub("%s*:?%s*%d+%s*/%s*%d+%s*$", "")
-    name = name:gsub("%s+[Ss]lain$", ""):gsub("%s+[Kk]illed$", "")
+    local name = QM.ObjectiveText(text)
+    local last = name:match("%s(%S+)$")
+    if last and QM.VERBS[last:lower()] then name = name:sub(1, #name - #last - 1) end
     return Trim(name)
 end
 
@@ -1399,6 +1596,7 @@ local function ReadQuests()
     return list
 end
 
+local RefreshQuests -- defined below
 local function QuestRow(i)
     local row = qRows[i]
     if row then return row end
@@ -1428,13 +1626,19 @@ local function QuestRow(i)
     end)
     row:SetScript("OnLeave", GameTooltip_Hide)
     row:SetScript("OnClick", function(self)
-        if self.mob then SetSearch(self.mob) end
+        if not self.mob then return end
+        questHunt = { text = self.objective, label = self.mob }
+        local name, how
+        if not InCombatLockdown() then name, how = QM.Resolve(questHunt) end
+        if name then questHunt.resolved, questHunt.how = name, how end
+        SetSearch(name or self.mob, nil, true) -- no mob in view yet: the hunt finds it when one shows
+        RefreshQuests()
     end)
     qRows[i] = row
     return row
 end
 
-local function RefreshQuests()
+function RefreshQuests()
     if not quests:IsShown() then return end
     local list = ReadQuests()
     local n = 0
@@ -1442,7 +1646,7 @@ local function RefreshQuests()
     for _, q in ipairs(list) do
         n = n + 1
         local row = QuestRow(n)
-        row.mob = nil
+        row.mob, row.objective = nil, nil
         row:EnableMouse(false)
         row.sel:Hide()
         row.text:SetPoint("LEFT", 4, 0)
@@ -1461,8 +1665,12 @@ local function RefreshQuests()
             end
             -- Kill objectives are clickable; others are shown for tracking
             row.mob = (o.type == "monster" and not o.done and name ~= "") and name or nil
+            row.objective = QM.ObjectiveText(o.text)
             row:EnableMouse(row.mob ~= nil)
-            row.sel:SetShown(row.mob ~= nil and current == name:lower())
+            local selected
+            if questHunt then selected = questHunt.text == row.objective
+            else selected = current == name:lower() end
+            row.sel:SetShown(row.mob ~= nil and selected)
             row.text:SetPoint("LEFT", 14, 0)
             row.text:SetText((o.done and "|TInterface\\RaidFrame\\ReadyCheck-Ready:12|t " or "") .. name)
             if o.done then row.text:SetTextColor(0.3, 1, 0.3)
@@ -1475,6 +1683,8 @@ local function RefreshQuests()
     end
     for i = n + 1, #qRows do qRows[i]:Hide() end
     qContent:SetHeight(math.max(1, n * QUEST_ROW_H))
+    questLines = n
+    ClampQuests()
     if #list > 0 then qHint:SetText("Click a mob to search for it.")
     elseif db.questZoneOnly ~= false and ZoneName() ~= "" then qHint:SetText("No kill quests in " .. ZoneName() .. ".")
     else qHint:SetText("No kill quests in your log.") end
@@ -1545,11 +1755,13 @@ local function ClearSearch()
         Print("Target cleared. The search box can't be cleared during combat.")
         return
     end
-    -- Try to remove every raid marker. If the game blocks it, it isn't tried again.
-    if RemoveRaidTargets and not db.noRemoveAll then pcall(RemoveRaidTargets) end
-    db.name, db.marker = nil, DEFAULT_MARKER
+    -- (Markers come off through the Clear macro. The game's remove-all call is protected
+    -- in Forever and was blocked, so it isn't used.)
+    db.name = nil -- (your marker choice stays)
     appliedKey, pendingName, lastFoundGUID = nil, nil, nil
     markedGUID, markedIndex = nil, nil
+    questHunt = nil
+    pick.guid = nil
     edit:SetText("")
     edit:ClearFocus()
     picker:Hide()
@@ -1607,7 +1819,11 @@ grip:SetScript("OnMouseUp", function()
     QueueRefresh()
 end)
 grip:SetScript("OnHide", function() grip:SetScript("OnUpdate", nil) end)
-f:SetScript("OnSizeChanged", QueueRefresh)
+f:SetScript("OnSizeChanged", function()
+    QueueRefresh()
+    FitTitleVersion()
+    ClampQuests() -- the quests panel is never narrower than the window
+end)
 f:SetScript("OnHide", function() picker:Hide(); recent:Hide(); settings:Hide(); ApplyWalk() end)
 f:SetScript("OnShow", ApplyWalk)
 
@@ -1615,7 +1831,7 @@ local function ShowWindow(show)
     if InCombatLockdown() then Print("Can't show/hide during combat.") return end
     f:SetShown(show)
     db.shown = show
-    if show then Refresh() end
+    if show then UpdateInfo() Refresh() end
 end
 close:SetScript("OnClick", function() ShowWindow(false) end)
 
@@ -1651,68 +1867,16 @@ end)
 exactBtn:SetScript("OnLeave", GameTooltip_Hide)
 
 ----------------------------------------------------------------------
--- Minimap button
-----------------------------------------------------------------------
-local mm = CreateFrame("Button", "KootsTargetFinderMinimapButton", Minimap)
-mm:SetSize(31, 31)
-mm:SetFrameStrata("MEDIUM")
-mm:SetFrameLevel(8)
-mm:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
-local mmBorder = mm:CreateTexture(nil, "OVERLAY")
-mmBorder:SetSize(53, 53)
-mmBorder:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-mmBorder:SetPoint("TOPLEFT")
-local mmBg = mm:CreateTexture(nil, "BACKGROUND")
-mmBg:SetSize(20, 20)
-mmBg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
-mmBg:SetPoint("TOPLEFT", 7, -5)
-local mmIcon = mm:CreateTexture(nil, "ARTWORK")
-mmIcon:SetSize(17, 17)
-mmIcon:SetTexture(LOGO)
-mmIcon:SetPoint("TOPLEFT", 7, -6)
-
-local function UpdateMinimapPos()
-    local a = math.rad(db.minimapAngle or 225) -- 225 = bottom-left
-    local r = Minimap:GetWidth() / 2 + 5
-    mm:ClearAllPoints()
-    mm:SetPoint("CENTER", Minimap, "CENTER", math.cos(a) * r, math.sin(a) * r)
-end
-
-mm:RegisterForClicks("LeftButtonUp")
-mm:RegisterForDrag("LeftButton")
-mm:SetScript("OnDragStart", function(self)
-    self:SetScript("OnUpdate", function()
-        local mx, my = Minimap:GetCenter()
-        local cx, cy = GetCursorPosition()
-        local s = Minimap:GetEffectiveScale()
-        db.minimapAngle = math.deg(math.atan2(cy / s - my, cx / s - mx))
-        UpdateMinimapPos()
-    end)
-end)
-mm:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
-mm:SetScript("OnClick", function() ShowWindow(not f:IsShown()) end)
-mm:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-    GameTooltip:AddLine("Koot's Target Finder")
-    GameTooltip:AddLine("Searching: " .. (db.name or "none"), 1, 1, 1)
-    GameTooltip:AddLine("Left-click: show/hide window", 0.8, 0.8, 0.8)
-    GameTooltip:AddLine("Drag: move button", 0.8, 0.8, 0.8)
-    GameTooltip:AddLine("v" .. VERSION .. " by " .. AUTHOR, 0.42, 0.66, 0.86)
-    GameTooltip:Show()
-end)
-mm:SetScript("OnLeave", GameTooltip_Hide)
-
-----------------------------------------------------------------------
 -- Events
 ----------------------------------------------------------------------
 local events = CreateFrame("Frame")
-for _, e in ipairs({ "ADDON_LOADED", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN",
+for _, e in ipairs({ "ADDON_LOADED",
     "PLAYER_TARGET_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
     "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "RAID_TARGET_UPDATE",
     "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA", "PLAYER_LOGIN", "UPDATE_BINDINGS" }) do
     events:RegisterEvent(e)
 end
-
+pcall(events.RegisterEvent, events, "GLOBAL_MOUSE_DOWN") -- click elsewhere closes the drop-down lists
 events:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
@@ -1731,16 +1895,15 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
             f:SetSize(math.max(MIN_W, math.min(MAX_W, db.size[1])), math.max(MIN_H, math.min(MAX_H, db.size[2])))
         end
         f:SetShown(db.shown ~= false)
-        UpdateMinimapPos()
-        mm:SetShown(not db.hideMinimap)
         ApplyLock()
         ApplyMarker()
         ApplySound()
         ApplyExact()
         UpdateSettings()
         if db.questSize then
-            quests:SetSize(math.max(Q_MIN_W, math.min(Q_MAX_W, db.questSize[1])), math.max(Q_MIN_H, math.min(Q_MAX_H, db.questSize[2])))
+            ClampQuests()
         end
+        FitTitleVersion()
         if db.questsShown then ShowQuests(true) end
         if db.name then
             local saved = db.name
@@ -1757,12 +1920,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         end
     elseif not db then
         return
-    elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
-        -- Only the remove-all-markers attempt can be blocked; stop trying it
-        if arg1 == ADDON and type(arg2) == "string" and arg2:find("RemoveRaidTargets", 1, true) then
-            db.noRemoveAll = true
-        end
     elseif event == "PLAYER_TARGET_CHANGED" then
+        -- Not from a Find press: you picked this target yourself
+        if GetTime() - pick.findAt > 0.5 then pick.guid = TargetGUID() end
         CheckTarget()
         UpdateInfo()
         HideDeadPortraitMarker()
@@ -1778,6 +1938,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         UpdateSettings()
     elseif event == "QUEST_LOG_UPDATE" or event == "ZONE_CHANGED_NEW_AREA" then
         QueueQuests()
+    elseif event == "GLOBAL_MOUSE_DOWN" then
+        if recent:IsShown() and not recent:IsMouseOver() and not recentBtn:IsMouseOver() then recent:Hide() end
+        if picker:IsShown() and not picker:IsMouseOver() and not markerBtn:IsMouseOver() then picker:Hide() end
     elseif event == "PLAYER_REGEN_DISABLED" then
         listHeader:SetText("Nearby: paused in combat")
     elseif event == "PLAYER_REGEN_ENABLED" then
@@ -1785,7 +1948,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         if pendingName then
             local text = pendingName
             pendingName = nil
-            SetSearch(text) -- rebuilds the list
+            SetSearch(text, nil, true) -- rebuilds the list (a hunt started in combat carries on)
         else
             Refresh()
         end
@@ -1822,12 +1985,12 @@ local function UpdateRangeTint()
 end
 C_Timer.NewTicker(0.2, function() if db and f:IsShown() then UpdateRangeTint() end end)
 
--- Once a second: hide a dead target's leftover portrait marker, and catch
--- changes WoW sends no event for (a marked mob dying, names loading late).
+-- Once a second: hide a dead target's leftover portrait marker, and (window open)
+-- catch changes WoW sends no event for (a marked mob dying, names loading late).
 C_Timer.NewTicker(1, function()
     if not db then return end
     HideDeadPortraitMarker()
-    UpdateInfo()
+    if f:IsShown() then UpdateInfo() end -- the info line is only drawn in the window
     Refresh()
 end)
 
@@ -1840,7 +2003,7 @@ local function PrintHelp()
     print("  |cffffd100/tfind <name>|r  search (a few letters work)")
     print("  |cffffd100/tfind exact|r  exact name match: switch, or |cffffd100/tfind exact on|r / |cffffd100off|r")
     print("  |cffffd100/tfind lock|r  lock or unlock the window")
-    print("  |cffffd100/tfind minimap|r  show or hide the minimap button")
+    print("  |cffffd100/tfind minimap|r  show or hide the Koot's minimap button")
     print("  |cffffd100/tfind reset|r  window back to center, default size")
     print("  |cffffd100/tfind settings|r  open settings (also the gear icon): cast spell")
     print("  |cffffd100/tfind quests|r  show or hide your quest mobs (also the ! icon): click one to search")
@@ -1853,7 +2016,28 @@ local function PrintHelp()
     print("  Drag the bottom-right corner to resize. The list needs nameplates on.")
 end
 
-local COMMANDS = { [""] = true, help = true, exact = true, lock = true, minimap = true, reset = true, settings = true, quests = true }
+local COMMANDS = { [""] = true, help = true, exact = true, lock = true, minimap = true, reset = true, settings = true, quests = true, debug = true }
+
+-- /tfind debug: the quest hunt, and the quest lines the game puts on your target's tooltip
+function QM.PrintDebug()
+    if questHunt then
+        Print("Quest hunt: '" .. questHunt.text .. "' -> " .. (questHunt.resolved
+            and ("'" .. questHunt.resolved .. "' (by " .. (questHunt.how == "quest" and "tooltip" or "name words") .. ")")
+            or "no mob in view yet"))
+    else
+        Print("No quest hunt (search not started from the Quests panel).")
+    end
+    if not UnitExists("target") then Print("No target: target a mob to see its tooltip lines.") return end
+    if not C_TooltipInfo or not C_TooltipInfo.GetUnit then Print("Tooltip data: not available on this client.") return end
+    local ok, data = pcall(C_TooltipInfo.GetUnit, "target")
+    if not ok or type(data) ~= "table" or type(data.lines) ~= "table" then Print("Tooltip data: none.") return end
+    Print("Target tooltip, " .. #data.lines .. " lines:")
+    for i, line in ipairs(data.lines) do
+        local t = line.leftText
+        if IsSecret(t) then t = "(hidden from addons)" end
+        print(("  %d. type %s: %s"):format(i, tostring(line.type), tostring(t)))
+    end
+end
 
 SLASH_KOOTSTARGETFINDER1 = "/tfind"
 SLASH_KOOTSTARGETFINDER2 = "/ktf"
@@ -1868,6 +2052,8 @@ SlashCmdList.KOOTSTARGETFINDER = function(msg)
         ShowWindow(not f:IsShown())
     elseif cmd == "help" then
         PrintHelp()
+    elseif cmd == "debug" then
+        QM.PrintDebug()
     elseif cmd == "exact" then
         if arg == "on" then ToggleExact(true)
         elseif arg == "off" then ToggleExact(false)
@@ -1882,15 +2068,54 @@ SlashCmdList.KOOTSTARGETFINDER = function(msg)
     elseif cmd == "lock" then
         lockBtn:Click()
     elseif cmd == "minimap" then
-        db.hideMinimap = not db.hideMinimap
-        mm:SetShown(not db.hideMinimap)
-        Print("Minimap button: " .. (db.hideMinimap and "hidden" or "shown"))
+        local show = KootsHub:Global("mmHide") -- hidden now: show it
+        KootsHub:SetMinimapShown(show)
+        Print("Koot's minimap button: " .. (show and "shown" or "hidden"))
     elseif cmd == "reset" then
         if InCombatLockdown() then Print("Can't move during combat.") return end
         db.pos, db.size, db.questSize = nil, nil, nil
-        quests:SetSize(DEFAULT_W, Q_DEFAULT_H)
+        ClampQuests()
         f:ClearAllPoints()
         f:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
         f:SetSize(DEFAULT_W, DEFAULT_H)
     end
 end
+
+----------------------------------------------------------------------
+-- Koot's Addons: the shared minimap button, its menu and the Options pages
+----------------------------------------------------------------------
+local function OpenSettingsWindow()
+    if InCombatLockdown() then Print("Can't open settings during combat.") return end
+    if not f:IsShown() then ShowWindow(true) end
+    if not settings:IsShown() then ToggleSettings() end
+end
+
+KootsHub:Register({
+    id = ADDON,
+    title = "Koot's Target Finder",
+    version = VERSION,
+    logo = LOGO,
+    icon = LOGO,
+    notes = "Type a name, spam-click Find: the closest match is targeted and marked. Clear removes the marker and resets.",
+    slash = { "/tfind  show or hide the window", "/tfind <name>  search", "/tfind settings  open settings", "/tfind help  every command" },
+    onClick = function() ShowWindow(not f:IsShown()) end,
+    onSettings = OpenSettingsWindow,
+    getDB = function() return db end,
+    seedGlobal = function() -- the first time: keep this addon's minimap button place as the shared one
+        if not db then return nil end
+        return { mmAngle = db.minimapAngle, mmHide = db.hideMinimap }
+    end,
+})
+
+-- The game's addon menu beside the minimap (set in the .toc)
+function KootsTargetFinder_OnCompartmentClick(_, button)
+    if button == "RightButton" then OpenSettingsWindow() else ShowWindow(not f:IsShown()) end
+end
+function KootsTargetFinder_OnCompartmentEnter(_, frame)
+    GameTooltip:SetOwner(frame, "ANCHOR_LEFT")
+    GameTooltip:AddLine("Koot's Target Finder")
+    GameTooltip:AddLine("Left-click: show/hide window", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("Right-click: settings", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end
+function KootsTargetFinder_OnCompartmentLeave() GameTooltip:Hide() end

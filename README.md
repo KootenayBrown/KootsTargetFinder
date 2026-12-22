@@ -16,18 +16,22 @@ A small target finder for World of Warcraft: Forever. Type a name (or just a few
 
 ## Opening it
 
-- **Minimap button:** a skull icon on the edge of the minimap. By default it sits at the **bottom-left of the minimap ring** (about the 7 to 8 o'clock position). Left-click it to show or hide the window.
+- **Version:** shown in the title bar, after "Koot's Target Finder" (shortened or hidden if the window is too narrow for it).
+
+- **Koot's minimap button:** one button, the Koot's crosshair logo, on the edge of the minimap, shared by every Koot's addon you have. By default it sits at the **bottom-left of the minimap ring**. Left-click it for a menu of your Koot's addons, then click **Koot's Target Finder** to show or hide the window (right-click the entry for its settings). It is also in the game's addon menu beside the minimap.
 - **Chat command:** type `/tfind` (or `/ktf`) to show or hide the window.
 - **Start a search directly:** type `/tfind <name>`, for example `/tfind Hogger`. This opens the window and sets the name.
 - **Can't find the minimap button?** Type `/tfind minimap` to turn it back on.
+- **Options:** Esc > Options > AddOns > **Koot's Addons** (or `/koots`) holds the shared minimap button setting, the list of your Koot's addons, and a page for each addon.
 - **Lock:** click **Lock** in the title bar once the window is where you want it. It can't be moved or resized until you click **Unlock** (or type `/tfind lock`).
 - **Mob info:** directly under your target's name in the list: level, rank, creature type, melee or caster, and skinning hints. Out of combat only (the game hides this during combat).
 - **Recent searches:** click the arrow at the right end of the search box to pick one of your last 5 searches that found something.
 - **Found sound:** click the speaker icon in the title bar to pick Raid warning, Ready check, Alarm or Off.
 - **Settings (gear icon, bottom right):** pick a **cast spell** from the offensive spells your character knows, or type one. Saved per character and per spec. **Ping the mob when Find targets it** pings the found mob once so you can spot it. **Walk to target with my Interact key** turns the game's Click-to-Move on while the window is open, so your Interact With Target key (bind it in Keybindings > Targeting) walks you to the found mob, then loots and skins it. Your own setting comes back when the window closes. The **Background opacity** slider at the bottom fades all panel backgrounds (20% to 100%). With **Cast my spell on Find** checked, the first Find press finds and marks the mob, and the next press casts your spell on it (the button reads "Cast <spell>"). It never casts on friendly NPCs, players or corpses.
-- **Quests (! icon, bottom right, or `/tfind quests`):** lists the kill objectives of your quests in the current zone, with live progress (the "This zone" button switches to all zones). Click a mob to put it in the search box, then press Find. Finished kills turn green. Drag its bottom-right corner to resize it.
+- **Quests (! icon, bottom right, or `/tfind quests`):** lists the kill objectives of your quests in the current zone, with live progress (the "This zone" button switches to all zones). Click a mob to search for it, then press Find. When the quest words it differently from the mob's name ("Servants of Grol Freed"), the search switches to the real name ("Servant of Grol") as soon as one is in view. Finished kills turn green. Drag its bottom-right corner to resize it.
 - **Cast toggle (spell icon next to Clear):** click to turn casting on Find on or off without opening Settings. Gold border = on, grey = off. Your chosen spell is kept. When Find reads "Cast <spell>" and the mob is out of range, the button turns dim red.
 - **Exact:** the button in the title bar, left of Lock. Gold = on (only the full, exact name matches), grey = off (a few letters work). Also `/tfind exact on` / `off`.
+- **Mark your own target:** click a mob or player yourself, then press Find. The button reads **Mark**: it puts your marker on that target and makes its name the search, so the next Find finds the next one of the same name. Typing a new search goes back to Find, even with something still targeted.
 - **Marker:** the icon button right of Clear shows which marker Find places (Skull by default). Click it and pick any of the 8 markers, or None for no marker.
 - **Clear:** resets everything from the previous search. It removes the marker from your current target, clears your target, empties the search box and the list, and sets the marker back to Skull.
 - **Resize:** drag the bottom-right corner of the window. A taller window shows more list rows (up to 25).
@@ -68,16 +72,18 @@ Make a macro with this line, put it on an action bar and bind that slot to a key
 | `/tfind` | Show or hide the window |
 | `/tfind <name>` | Search for a name |
 | `/tfind exact` | Exact match: switch it, or use `/tfind exact on` / `/tfind exact off` |
-| `/tfind minimap` | Show or hide the minimap button |
+| `/tfind minimap` | Show or hide the Koot's minimap button |
+| `/koots` | Open Koot's Addons in Options |
 | `/tfind lock` | Lock or unlock the window |
 | `/tfind settings` | Open the settings panel (cast spell) |
 | `/tfind quests` | Show or hide the quest sidekick |
 | `/tfind reset` | Move the window back to center |
 | `/tfind help` | List commands and credits in chat |
 
-## Minimap button
+## Koot's minimap button
 
-- Left-click: show or hide the window
+- Left-click: menu of your Koot's addons. Click an entry to open it, right-click it for its settings.
+- Right-click: Koot's Addons in Options
 - Drag: move the button around the minimap edge (position is saved)
 
 ## Notes and limits
@@ -86,6 +92,7 @@ Make a macro with this line, put it on an action bar and bind that slot to a key
 - **Groups:** In a party or raid you must be the leader or have assist to place markers. Solo it always works.
 - **Clicking Find clears your current target** each time. That is how it avoids marking the wrong mob when nothing matches.
 - Settings (search name, window position, minimap position) are saved per account.
+- With the window closed and no search, the addon does no scanning at all. With a search set, it keeps scanning so a keybound Find still works.
 
 ## Installation
 

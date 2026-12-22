@@ -1,32 +1,50 @@
 # Changelog
 
+## 1.28.0
+
+New: Koot's minimap button
+- One minimap button for all your Koot's addons, with the Koot's logo. Left-click for a menu of them, right-click for Options.
+- Replaces Target Finder's own button. Its position and shown or hidden setting carry over.
+- Also listed in the game's addon menu beside the minimap.
+
+New: Mark your own target
+- Click a mob or player yourself, then press Find: the button reads Mark, puts your marker on it and makes its name the search. Handy for picking one person out of a crowd.
+- Typing a new search goes back to Find, even with something still targeted.
+
+New: Koot's Addons in Options
+- Esc > Options > AddOns > Koot's Addons (or /koots): the minimap button setting, and a page for each Koot's addon.
+- Lists any Koot's addon you have installed but turned off, with an Enable and reload button.
+
+Changes
+- Quests panel: clicking a quest mob now finds it even when the quest words it differently from the mob's name (for example "Servants of Grol Freed" finds Servant of Grol). The search switches to the real name of a mob in view that counts for the quest.
+- Clear removes your marker wherever it is, even with something else selected, and keeps your marker choice. It no longer causes "blocked action" errors.
+- Find no longer takes the marker off a mob that already wears it when it finds that mob again.
+- The search history and marker lists stay solid when you fade the background, so they're easy to read, and close with Escape or a click anywhere else.
+- The version is shown in the title bar instead of the Settings panel.
+- Quests panel: never narrower than the main window, and only as tall as the quests it lists (up to 15 lines, then it scrolls). It shrinks when there's nothing to show.
+- Less work in the background: with the window closed and no search, the addon no longer scans nameplates every second.
+
 ## 1.27.0
 
 New: Quests panel
-- Click the ! icon at the bottom right (or type /tfind quests) to open a Quests panel under the window.
-- Lists the kill objectives of your quests, with live progress (for example "Kobold Vermin 4/10"). Finished kills turn green with a check; quests whose kills are all done drop off the list.
-- Click a mob to put its name in the search box, then press Find. The mob you're searching for is highlighted.
-- Shows your current zone by default and switches automatically when you change zones. The "This zone" button switches to "All zones".
-- Kill objectives only: item objectives and quests without a "slay" objective are left out.
-- Has its own resize corner. Its size is saved, it moves with the main window, and the corner hides when the window is locked.
+- Click the ! icon (or /tfind quests) to open a Quests panel under the main window.
+- Shows the kill objectives for quests in your current zone, with live progress. Click a mob to search for it.
+- "This zone / All zones" button, and its own resize corner.
 
 New: Walk to target
-- "Walk to target with my Interact key" option in Settings. While the window is open, the game's Click-to-Move is turned on, so your Interact With Target key walks you to the found mob, then loots it, then skins it on the next presses.
-- Your own Click-to-Move setting comes back when you close the window or turn the option off. Keyboard movement is not affected.
-- Settings shows the key you bound to Interact With Target, or where to set one (Keybindings > Targeting > Interact With Target).
-- After Find, a hint reads "Press <your key> to walk there".
+- Settings option that lets your Interact With Target key walk you to the found mob, then loot and skin it.
+- Shows which key you have bound, or where to set one.
 
 New: Ping on Find
-- "Ping the mob when Find targets it" option in Settings. Find pings the mob on the press that finds it (not on every spam click), live mobs only. Works solo.
+- Settings option that pings the mob once when Find finds it, so you can spot it. Works solo.
 
 New: Background opacity
-- Slider at the bottom of Settings (20% to 100%). Fades the backgrounds of the main window, Quests and Settings panels so you can see the world through them. Text, buttons, icons and borders stay sharp.
+- Slider in Settings to fade the panels so you can see the world through them.
 
 Changes
-- When Find reads "Cast <spell>" and the mob is out of that spell's range, the button turns dim red.
-- Settings opens on the left side of the main window, so it never covers the Quests panel.
-- Clearer nameplate messages: "Nameplates off" only shows when your nameplates are switched off. With nameplates on but no mobs close by, it says "No mobs in view: move closer, or type the start of the name."
-- New command: /tfind quests
+- The Cast button turns red when the mob is out of range.
+- Settings opens on the left side of the main window.
+- Clearer messages when nameplates are off or no mobs are in view.
 
 ## 1.25.2
 - New cast toggle next to Clear: shows your cast spell's icon. Click it to turn casting on Find on or off without opening Settings (gold border = on, grey icon = off). With no spell chosen, it opens Settings.
