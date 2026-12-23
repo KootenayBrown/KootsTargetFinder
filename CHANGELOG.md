@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.30.0
+
+Changes
+- Collect quests: an item named after its owner (Ataeric's Staff, Thule's Head) searches for that mob right away, and finds Archmage Ataeric or Thule Ravenclaw when in view, even when the quest log misspells the name (Corma's Heart finds Comar Villard). Other items say "Looking for the mob that drops ..." until one shows up.
+- Quests panel: your class quests (filed under Warlock, Hunter...) now show with This zone on, wherever you are.
+- Clearer messages: a faint "Type a name or click a mob" hint inside the empty search box, a blank status line until there is news, "Search cleared." after Clear, and the cleared message after your Mark mob dies in bright yellow on two lines.
+- Longer status messages wrap to a second line instead of being cut off in a narrow window.
+
 ## 1.29.0
 
 New: Collect quests in the Quests panel

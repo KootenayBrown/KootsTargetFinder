@@ -171,6 +171,10 @@ edit:SetPoint("TOPLEFT", 18, -32)
 edit:SetPoint("TOPRIGHT", -14, -32)
 edit:SetAutoFocus(false)
 edit:SetTextInsets(0, 22, 0, 0) -- room for the recent-searches button
+-- Faint hint inside the empty box; gone as soon as there is text
+edit.hint = edit:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+edit.hint:SetPoint("LEFT", 2, 0)
+edit.hint:SetText("Type a name or click a mob") -- shown and hidden in the box's OnTextChanged below
 
 local recentBtn = CreateFrame("Button", nil, edit, "BackdropTemplate")
 recentBtn:SetSize(20, 18)
@@ -318,6 +322,9 @@ end
 
 local function SetStatus(text, r, g, b, big)
     status:SetFontObject(big and "GameFontNormalLarge" or "GameFontHighlightSmall")
+    -- small messages may use 2 lines, so they stay readable in a narrow window
+    status:SetWordWrap(not big)
+    if status.SetMaxLines then status:SetMaxLines(big and 1 or 2) end
     status:SetText(text)
     status:SetTextColor(r or 1, g or 1, b or 1)
     local key = big and db and db.walkToTarget and InteractKey()
@@ -430,6 +437,39 @@ function QM.NameFits(name, objective)
     return #nameWords
 end
 
+-- "Ataeric's Staff" -> "Ataeric": an item named after its owner drops from a mob with that name
+function QM.Possessive(text)
+    local w = QM.ObjectiveText(text):match("^(%a[%a%-]*)'s%s")
+    if w and #w >= 4 then return w end
+end
+-- Same word, or (5+ letters) the same letters in another order or one letter off:
+-- the quest log can misspell an owner ("Corma's Heart" drops from Comar Villard)
+function QM.NearWord(a, b)
+    if a == b then return true end
+    if #a < 5 or #b < 5 or math.abs(#a - #b) > 1 then return false end -- short names: exact only ("Bear" is not "Boar")
+    if #a == #b then
+        local x, y = {}, {}
+        for i = 1, #a do x[i], y[i] = a:sub(i, i), b:sub(i, i) end
+        table.sort(x) table.sort(y)
+        if table.concat(x) == table.concat(y) then return true end -- same letters
+        local diff = 0
+        for i = 1, #a do if a:sub(i, i) ~= b:sub(i, i) then diff = diff + 1 end end
+        return diff == 1 -- one letter changed
+    end
+    if #a > #b then a, b = b, a end -- one letter added: b is a with one more letter
+    for i = 1, #b do if b:sub(1, i - 1) .. b:sub(i + 1) == a then return true end end
+    return false
+end
+function QM.HasWord(name, word) -- 2 = exact word, 1 = near (misspelled), nil = no
+    word = word:lower()
+    local best
+    for _, w in ipairs(QM.Words(name)) do
+        if w == word then return 2 end
+        if QM.NearWord(w, word) then best = 1 end
+    end
+    return best
+end
+
 -- Does the unit's tooltip list this objective (a quest line under its name)?
 function QM.TooltipHas(unit, objective)
     if not C_TooltipInfo or not C_TooltipInfo.GetUnit then return false end
@@ -460,6 +500,8 @@ function QM.Resolve(hunt)
             if QM.TooltipHas(unit, hunt.text) then return name end
         end
         local score = QM.NameFits(name, hunt.text)
+        local own = hunt.owner and QM.HasWord(name, hunt.owner) -- "Thule's Head": Thule Ravenclaw
+        if own then score = math.max(score or 0, own == 2 and 50 or 40) end -- an exact name beats a near one
         if score and score > bestScore then bestName, bestScore = name, score end
     end
     for i = 1, 40 do
@@ -720,7 +762,7 @@ local function DrawList(plateCount)
     colGuild:SetShown(shown > 0 and anyGuild)
 
     if not db.name then
-        listHeader:SetText("Nearby: type a search")
+        listHeader:SetText("Nearby:")
     elseif plateCount == 0 then
         local lead = NameplatesOn() and "No mobs in view" or "Nameplates off"
         listHeader:SetText(#found > 0 and (lead .. ": showing your target only")
@@ -938,7 +980,11 @@ function SetSearch(text, fromBox, keepHunt)
     lastFoundGUID = nil
     db.name = text
     if not fromBox then edit:SetText(text) end
-    SetStatus("Searching: " .. text .. (db.exact and " (exact)" or ""), 1, 0.82, 0)
+    if questHunt and questHunt.item and not questHunt.resolved and not questHunt.owner then
+        SetStatus("Looking for the mob that drops " .. questHunt.item, 1, 0.82, 0) -- not trying to target the item
+    else
+        SetStatus("Searching: " .. text .. (db.exact and " (exact)" or ""), 1, 0.82, 0)
+    end
     Refresh()
 end
 
@@ -959,6 +1005,7 @@ end
 
 -- The search follows the box as you type
 edit:SetScript("OnTextChanged", function(self, userInput)
+    self.hint:SetShown(self:GetText() == "")
     if userInput then SetSearch(self:GetText(), true) end
 end)
 edit:SetScript("OnEnterPressed", function(self)
@@ -1129,6 +1176,10 @@ markerBtn:SetScript("OnEnter", function(self)
 end)
 markerBtn:SetScript("OnLeave", GameTooltip_Hide)
 
+-- Settings panel: its own locals stay inside this block, so they don't count
+-- toward the 200-local cap for the rest of the file. Parts used elsewhere:
+local settings, ApplyWalk, UpdateSettings, RebuildSpellList, ToggleSettings
+do
 ----------------------------------------------------------------------
 -- Settings panel: cast spell picker (offensive spells from your spellbook)
 ----------------------------------------------------------------------
@@ -1175,7 +1226,7 @@ local function GetOffensiveSpells()
     return list
 end
 
-local settings = CreateFrame("Frame", "KootsTargetFinderSettings", f, "BackdropTemplate")
+settings = CreateFrame("Frame", "KootsTargetFinderSettings", f, "BackdropTemplate")
 settings:SetSize(280, 452)
 settings:SetPoint("TOPRIGHT", f, "TOPLEFT", -4, 0)  -- to the left of the window
 settings:SetFrameStrata("DIALOG")
@@ -1265,7 +1316,7 @@ walkKey:SetPoint("BOTTOMLEFT", 12, 52)
 walkKey:SetPoint("RIGHT", -10, 0)
 walkKey:SetJustifyH("LEFT")
 
-local function ApplyWalk()
+function ApplyWalk()
     if not db then return end
     local want = db.walkToTarget and f:IsShown()
     if want and db.ctmRestore == nil then
@@ -1335,7 +1386,7 @@ function PET.Icon(spell)
     return PET.ATTACK_ICON
 end
 
-local function UpdateSettings()
+function UpdateSettings()
     if not charDB then return end
     if math.abs((alphaSlider:GetValue() or 0) - PanelAlpha()) > 0.001 then
         syncingSlider = true
@@ -1395,7 +1446,7 @@ local function SpellRow(i)
     return row
 end
 
-local function RebuildSpellList()
+function RebuildSpellList()
     local ok, spells = pcall(GetOffensiveSpells)
     if not ok then spells = {} end
     local entries = { { name = nil, label = "None (don't cast)", icon = MarkerTexture(0) } }
@@ -1463,7 +1514,7 @@ typed:SetScript("OnEnterPressed", function(self)
 end)
 typed:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
 
-local function ToggleSettings()
+function ToggleSettings()
     if settings:IsShown() then settings:Hide() return end
     RebuildSpellList()
     UpdateSettings()
@@ -1503,6 +1554,12 @@ gearBtn:SetScript("OnEnter", function(self)
 end)
 gearBtn:SetScript("OnLeave", GameTooltip_Hide)
 
+end -- Settings panel
+
+-- Quest sidekick: its own locals stay inside this block, so they don't count
+-- toward the 200-local cap for the rest of the file. Parts used elsewhere:
+local quests, ClampQuests, qGrip, QueueQuests, ShowQuests, ToggleQuests
+do
 
 ----------------------------------------------------------------------
 -- Quest sidekick: your quests' objectives, click one to search for its mob
@@ -1512,7 +1569,7 @@ local QUEST_ROW_H = 18
 -- Height: only as tall as the lines it shows (up to 15, then it scrolls), never taller.
 local Q_MAX_W, Q_MAX_LINES, Q_MIN_LINES = 480, 15, 3
 local Q_CHROME = 48 + 22 -- title, hint and divider above the list, grip below it
-local quests = CreateFrame("Frame", "KootsTargetFinderQuests", f, "BackdropTemplate")
+quests = CreateFrame("Frame", "KootsTargetFinderQuests", f, "BackdropTemplate")
 local Q_DEFAULT_H = 220
 quests:SetSize(DEFAULT_W, Q_DEFAULT_H)
 quests:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -4) -- under the window, moves with it, sized on its own
@@ -1563,7 +1620,7 @@ local function QuestBounds()
     return minW, maxW, minH, maxH
 end
 -- size the panel from the size you chose (saved), within what its content allows
-local function ClampQuests(w, h)
+function ClampQuests(w, h)
     local minW, maxW, minH, maxH = QuestBounds()
     w = w or (db and db.questSize and db.questSize[1]) or DEFAULT_W
     h = h or (db and db.questSize and db.questSize[2]) or Q_DEFAULT_H
@@ -1571,7 +1628,7 @@ local function ClampQuests(w, h)
 end
 
 -- Resize grip for the quest panel (works like the window's: only dragging counts)
-local qGrip = CreateFrame("Button", nil, quests)
+qGrip = CreateFrame("Button", nil, quests)
 qGrip:SetSize(16, 16)
 qGrip:SetPoint("BOTTOMRIGHT", -4, 4)
 qGrip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
@@ -1630,6 +1687,9 @@ local function ReadQuests()
     local list = {}
     local zoneOnly = db.questZoneOnly ~= false
     local here = ZoneName():lower()
+    -- class quests sit under your class's heading ("Warlock"): shown with This zone too
+    local okC, cls = pcall(UnitClass, "player")
+    cls = (okC and type(cls) == "string" and not IsSecret(cls)) and cls:lower() or ""
     local heading -- zone heading the next quests sit under
     local function add(title, zone, objectives)
         local kills, left = {}, false
@@ -1640,7 +1700,7 @@ local function ReadQuests()
             end
         end
         if not left then return end -- no kill or item objectives, or all of them done
-        if zoneOnly and zone and here ~= "" and zone:lower() ~= here then return end
+        if zoneOnly and zone and here ~= "" and zone:lower() ~= here and (cls == "" or zone:lower() ~= cls) then return end
         list[#list + 1] = { title = title, objectives = kills }
     end
     if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetQuestObjectives then
@@ -1707,11 +1767,13 @@ local function QuestRow(i)
     row:SetScript("OnLeave", GameTooltip_Hide)
     row:SetScript("OnClick", function(self)
         if not self.mob then return end
-        questHunt = { text = self.objective, label = self.mob }
+        -- item named after its owner ("Ataeric's Staff"): search the owner's name right away
+        local owner = self.item and QM.Possessive(self.objective)
+        questHunt = { text = self.objective, label = owner or self.mob, owner = owner, item = self.item and self.mob or nil }
         local name, how
         if not InCombatLockdown() then name, how = QM.Resolve(questHunt) end
         if name then questHunt.resolved, questHunt.how = name, how end
-        SetSearch(name or self.mob, nil, true) -- no mob in view yet: the hunt finds it when one shows
+        SetSearch(name or owner or self.mob, nil, true) -- no mob in view yet: the hunt finds it when one shows
         RefreshQuests()
     end)
     qRows[i] = row
@@ -1800,7 +1862,7 @@ end)
 zoneBtn:SetScript("OnLeave", GameTooltip_Hide)
 
 local questQueued
-local function QueueQuests()
+function QueueQuests()
     if questQueued or not quests:IsShown() then return end
     questQueued = true
     C_Timer.After(0.2, function()
@@ -1809,12 +1871,12 @@ local function QueueQuests()
     end)
 end
 
-local function ShowQuests(show)
+function ShowQuests(show)
     db.questsShown = show and true or false
     quests:SetShown(show)
     if show then ApplyZoneBtn() RefreshQuests() end
 end
-local function ToggleQuests() ShowQuests(not quests:IsShown()) end
+function ToggleQuests() ShowQuests(not quests:IsShown()) end
 
 qClose:SetScript("OnClick", function() ShowQuests(false) end)
 edit:HookScript("OnTextChanged", QueueQuests) -- keeps the current search highlighted
@@ -1826,6 +1888,7 @@ questBtn:SetScript("OnEnter", function(self)
     GameTooltip:Show()
 end)
 questBtn:SetScript("OnLeave", GameTooltip_Hide)
+end -- Quest sidekick
 
 ----------------------------------------------------------------------
 -- Clear: marker off, target cleared, everything reset to defaults
@@ -1849,7 +1912,7 @@ local function ClearSearch()
     edit:ClearFocus()
     picker:Hide()
     ApplyMarker()
-    SetStatus("Cleared. Type a name and press Enter")
+    SetStatus("Search cleared.")
     Refresh()
 end
 
@@ -1993,7 +2056,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
             db.name = nil
             SetSearch(saved)
         else
-            SetStatus("Type a name and press Enter")
+            SetStatus("") -- nothing to say yet: the hint in the box says what to do
             Refresh()
         end
         if db.installedVersion ~= VERSION then
@@ -2104,7 +2167,7 @@ function pick.ClearPick()
         lastClear = 0
         ClearSearch()
     end
-    SetStatus("Search cleared. Click your next mob and press Mark.")
+    SetStatus("Search cleared.\nClick your next mob and press Mark.", 1, 0.95, 0.2) -- bright yellow, 2 lines
 end
 function pick.CheckDead() -- still targeted and dead
     if not pick.adopted or not db.name or not UnitExists("target") then return end
