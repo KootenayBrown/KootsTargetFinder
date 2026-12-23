@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.29.0
+
+New: Collect quests in the Quests panel
+- Quests that ask for an item a mob drops (such as Lake Creeper Moss) are listed with your kill quests. Click one and the search switches to the mob that drops it as soon as one is in view.
+
+New: Send your pet in
+- Settings now lists your pet's abilities with the cast spells: Pet: Attack, or Pet: Attack + an ability such as Firebolt, Torment or Growl.
+- After Find has found and marked the mob, the next press sends your pet in and uses that ability. Never on friendly NPCs, players or corpses.
+- Remembered per pet type, so your Imp and Voidwalker each keep their own choice.
+
+Changes
+- Mark: when the mob you picked yourself dies (or you deselect it), the search clears right away, even in combat. Click your next mob and press Mark, no Clear needed. Typed and quest searches stay as they are.
+- Recent searches: every mob or player you Mark is saved in the Recent searches list (the arrow beside the search box, your last 5), so you can go back to it with one click.
+
 ## 1.28.0
 
 New: Koot's minimap button

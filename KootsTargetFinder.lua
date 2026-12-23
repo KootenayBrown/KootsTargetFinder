@@ -540,6 +540,35 @@ local function CastOnFind()
     return charDB and charDB.castOnFind ~= false
 end
 
+-- Pet opener: the cast press can send your pet in instead of casting your own spell,
+-- with one of the pet's abilities. Stored as the cast spell "@pet"; the ability is
+-- remembered per pet type (Imp, Voidwalker, Wolf...), so swapping pets switches it.
+local PET = { MARK = "@pet", ATTACK_ICON = "Interface\\Icons\\Ability_GhoulFrenzy" }
+function PET.Key() -- the pet out now: its family, else its name
+    if not UnitExists("pet") then return nil end
+    local okF, fam = pcall(UnitCreatureFamily or UnitName, "pet")
+    if not okF then fam = nil end
+    if type(fam) ~= "string" or IsSecret(fam) or fam == "" then fam = UnitName("pet") end
+    if type(fam) ~= "string" or IsSecret(fam) or fam == "" then return nil end
+    return fam
+end
+function PET.Abilities() -- the pet's own spells on its action bar (not Attack, Follow, Stay...)
+    local list = {}
+    if not UnitExists("pet") or not GetPetActionInfo then return list end
+    for i = 1, (NUM_PET_ACTION_SLOTS or 10) do
+        local ok, name, icon, isToken = pcall(GetPetActionInfo, i)
+        if ok and type(name) == "string" and not isToken and not IsSecret(name) and name ~= "" then
+            list[#list + 1] = { name = name, icon = icon }
+        end
+    end
+    return list
+end
+function PET.Choice() -- ability for the pet out now; nil = attack only
+    local key = PET.Key()
+    local c = key and charDB and charDB.petSpells and charDB.petSpells[key]
+    return c or nil
+end
+
 ----------------------------------------------------------------------
 -- Find and Clear macros (rebuilt out of combat whenever things change)
 ----------------------------------------------------------------------
@@ -586,9 +615,16 @@ local function UpdateMacros()
         local spell = CastSpellName()
         local okA, hostile = pcall(UnitCanAttack, "player", "target")
         hostile = okA and hostile and not IsSecret(hostile) and not UnitIsDead("target")
-        if spell and CastOnFind() and targetMatches and marked and hostile then
-            macro = "/cast [@target,harm,nodead] " .. spell
-            label = "Cast " .. spell
+        local petMode = spell == PET.MARK
+        if spell and (not petMode or UnitExists("pet")) and CastOnFind() and targetMatches and marked and hostile then
+            if petMode then -- the pet's ability first, then the attack order last, so it stays and fights
+                local c = PET.Choice()                       -- (an ability cast after /petattack replaces the attack order)
+                macro = (c and ("/cast [@target,harm,nodead] " .. c .. "\n") or "") .. "/petattack [@target,harm,nodead]"
+                label = c and ("Pet: Attack + " .. c) or "Pet: Attack"
+            else
+                macro = "/cast [@target,harm,nodead] " .. spell
+                label = "Cast " .. spell
+            end
         else
             macro = "/cleartarget\n" .. (db.exact and "/targetexact " or "/target ") .. TargetTerm()
             if idx and not targetMatches then
@@ -886,6 +922,7 @@ function SetSearch(text, fromBox, keepHunt)
     if text == "" then return end
     if not keepHunt then questHunt = nil end
     pick.guid = nil -- a new search: Find searches, even with something targeted
+    pick.adopted, pick.clearAfterCombat, pick.sameTarget = nil, nil, nil -- (Mark sets its mob again right after)
     local key = tostring(db.exact) .. "|" .. text
     if key == appliedKey then return end
     if InCombatLockdown() then
@@ -1016,7 +1053,12 @@ btn:HookScript("PostClick", function()
         if pick.adopt then
             pick.adopt = false
             local name = UnitExists("target") and FullName("target")
-            if name then SetSearch(name) CheckTarget() end
+            if name then
+                SetSearch(name)
+                pick.adopted = TargetGUID() or true -- a mob you picked yourself: the search clears when it dies (true: ID hidden)
+                pick.sameTarget = true      -- still targeted (in combat the game can hide its ID)
+                CheckTarget()
+            end
         end
         if db.name and not UnitExists("target") then
             if plateCount == 0 and not db.exact then
@@ -1165,7 +1207,7 @@ local castHint = settings:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall
 castHint:SetPoint("TOPLEFT", 12, -58)
 castHint:SetPoint("RIGHT", -10, 0)
 castHint:SetJustifyH("LEFT")
-castHint:SetText("First press finds and marks. The next press casts.")
+castHint:SetText("First press finds and marks. The next press casts, or sends your pet in.")
 
 -- Current spell for this spec
 local curLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -1280,6 +1322,19 @@ local function SpellIcon(name)
     end
 end
 
+-- What the cast choice is called and shows as ("@pet" -> "Pet: Attack + Firebolt")
+function PET.Name(spell)
+    if spell ~= PET.MARK then return spell end
+    local c = PET.Choice()
+    return "Pet: " .. (c and ("Attack + " .. c) or "Attack")
+end
+function PET.Icon(spell)
+    if spell ~= PET.MARK then return SpellIcon(spell) end
+    local c = PET.Choice()
+    if c then for _, a in ipairs(PET.Abilities()) do if a.name == c then return a.icon end end end
+    return PET.ATTACK_ICON
+end
+
 local function UpdateSettings()
     if not charDB then return end
     if math.abs((alphaSlider:GetValue() or 0) - PanelAlpha()) > 0.001 then
@@ -1301,12 +1356,12 @@ local function UpdateSettings()
     castCheck:SetChecked(CastOnFind())
     local spell = CastSpellName()
     curLabel:SetText(SpecKey() == "default" and "Cast spell:" or "Cast spell for this spec:")
-    curName:SetText(spell or "None")
+    curName:SetText(PET.Name(spell) or "None")
     curName:SetTextColor(spell and 1 or 0.5, spell and 1 or 0.5, spell and 1 or 0.5)
-    curIcon:SetTexture(spell and (SpellIcon(spell) or "Interface\\Icons\\INV_Misc_QuestionMark") or MarkerTexture(0))
+    curIcon:SetTexture(spell and (PET.Icon(spell) or "Interface\\Icons\\INV_Misc_QuestionMark") or MarkerTexture(0))
     -- Main window toggle: gold border when casting is on, grey icon when off
     local on = spell and CastOnFind()
-    castBtn.icon:SetTexture(spell and (SpellIcon(spell) or "Interface\\Icons\\INV_Misc_QuestionMark") or "Interface\\Buttons\\UI-EmptySlot-Disabled")
+    castBtn.icon:SetTexture(spell and (PET.Icon(spell) or "Interface\\Icons\\INV_Misc_QuestionMark") or "Interface\\Buttons\\UI-EmptySlot-Disabled")
     castBtn.icon:SetDesaturated(not on)
     castBtn.icon:SetAlpha(on and 1 or 0.5)
     if on then castBtn:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
@@ -1344,12 +1399,35 @@ local function RebuildSpellList()
     local ok, spells = pcall(GetOffensiveSpells)
     if not ok then spells = {} end
     local entries = { { name = nil, label = "None (don't cast)", icon = MarkerTexture(0) } }
+    -- Pet opener: Attack, or Attack + one of the pet's own abilities
+    local _, class = UnitClass("player")
+    if UnitExists("pet") or class == "HUNTER" or class == "WARLOCK" then
+        local key = PET.Key()
+        if key then
+            entries[#entries + 1] = { name = PET.MARK, pet = true, label = "Pet (" .. key .. "): Attack", icon = PET.ATTACK_ICON }
+            for _, a in ipairs(PET.Abilities()) do
+                entries[#entries + 1] = { name = PET.MARK, pet = true, ability = a.name, label = "Pet: Attack + " .. a.name, icon = a.icon }
+            end
+        else
+            entries[#entries + 1] = { note = true, label = "Pet: summon your pet to list its abilities", icon = PET.ATTACK_ICON }
+        end
+    end
     for _, sp in ipairs(spells) do entries[#entries + 1] = { name = sp.name, label = sp.name, icon = sp.icon } end
     for i, e in ipairs(entries) do
         local row = SpellRow(i)
         row.icon:SetTexture(e.icon)
+        row.icon:SetDesaturated(e.note and true or false)
         row.text:SetText(e.label)
-        row:SetScript("OnClick", function() SetCastSpell(e.name) end)
+        if e.note then row.text:SetTextColor(0.6, 0.6, 0.6) else row.text:SetTextColor(1, 1, 1) end
+        row:SetScript("OnClick", function()
+            if e.note then return end
+            if e.pet and not InCombatLockdown() then
+                local key = PET.Key()
+                charDB.petSpells = charDB.petSpells or {}
+                if key then charDB.petSpells[key] = e.ability or false end
+            end
+            SetCastSpell(e.name)
+        end)
         row:Show()
     end
     for i = #entries + 1, #spellRows do spellRows[i]:Hide() end
@@ -1408,7 +1486,7 @@ castBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     local spell = CastSpellName()
     if spell then
-        GameTooltip:AddLine("Cast " .. spell .. " on Find: " .. (CastOnFind() and "|cff40ff40on|r" or "|cffff4040off|r"))
+        GameTooltip:AddLine((spell == PET.MARK and PET.Name(spell) or ("Cast " .. spell)) .. " on Find: " .. (CastOnFind() and "|cff40ff40on|r" or "|cffff4040off|r"))
         GameTooltip:AddLine("Click to turn " .. (CastOnFind() and "off" or "on") .. ".", 0.8, 0.8, 0.8)
     else
         GameTooltip:AddLine("No cast spell")
@@ -1420,14 +1498,14 @@ castBtn:SetScript("OnLeave", GameTooltip_Hide)
 gearBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
     GameTooltip:AddLine("Settings")
-    GameTooltip:AddLine("Cast spell: " .. (CastSpellName() or "None"), 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("Cast spell: " .. (PET.Name(CastSpellName()) or "None"), 0.8, 0.8, 0.8)
     GameTooltip:Show()
 end)
 gearBtn:SetScript("OnLeave", GameTooltip_Hide)
 
 
 ----------------------------------------------------------------------
--- Quest sidekick: your quests' objectives, click a mob to search for it
+-- Quest sidekick: your quests' objectives, click one to search for its mob
 ----------------------------------------------------------------------
 local QUEST_ROW_H = 18
 -- Width: never narrower than the main window, wide enough for long names at most.
@@ -1466,7 +1544,7 @@ local qHint = quests:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
 qHint:SetPoint("TOPLEFT", 10, -32)
 qHint:SetPoint("RIGHT", -10, 0)
 qHint:SetJustifyH("LEFT")
-qHint:SetText("Click a mob to search for it.")
+qHint:SetText("Click an objective to search for its mob.")
 
 local qScroll = CreateFrame("ScrollFrame", nil, quests, "UIPanelScrollFrameTemplate")
 qScroll:SetPoint("TOPLEFT", 8, -48)
@@ -1545,8 +1623,9 @@ local function ZoneName()
     return z
 end
 
--- Kill quests from the quest log: only "slay" objectives, only quests that
--- still have one to do, and (with This zone on) only under your zone's heading.
+-- Quests from the quest log: kill objectives and item objectives (an item a mob
+-- drops), only quests that still have one to do, and (with This zone on) only
+-- under your zone's heading.
 local function ReadQuests()
     local list = {}
     local zoneOnly = db.questZoneOnly ~= false
@@ -1555,12 +1634,12 @@ local function ReadQuests()
     local function add(title, zone, objectives)
         local kills, left = {}, false
         for _, o in ipairs(objectives) do
-            if o.type == "monster" and o.text and o.text ~= "" then
+            if (o.type == "monster" or o.type == "item") and o.text and o.text ~= "" then
                 kills[#kills + 1] = o
                 if not o.done then left = true end
             end
         end
-        if not left then return end -- no kill objectives, or all of them done
+        if not left then return end -- no kill or item objectives, or all of them done
         if zoneOnly and zone and here ~= "" and zone:lower() ~= here then return end
         list[#list + 1] = { title = title, objectives = kills }
     end
@@ -1621,7 +1700,8 @@ local function QuestRow(i)
         if not self.mob then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:AddLine(self.mob)
-        GameTooltip:AddLine("Click to search for it.", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine(self.item and "Click to search for the mob that drops it." or "Click to search for it.", 0.8, 0.8, 0.8)
+        if self.item then GameTooltip:AddLine("Found when one is in view (items from herbs or chests have no mob).", 0.6, 0.6, 0.6, true) end
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", GameTooltip_Hide)
@@ -1646,7 +1726,7 @@ function RefreshQuests()
     for _, q in ipairs(list) do
         n = n + 1
         local row = QuestRow(n)
-        row.mob, row.objective = nil, nil
+        row.mob, row.objective, row.item = nil, nil, nil
         row:EnableMouse(false)
         row.sel:Hide()
         row.text:SetPoint("LEFT", 4, 0)
@@ -1663,8 +1743,11 @@ function RefreshQuests()
                 local a, b = o.text:match("(%d+)%s*/%s*(%d+)")
                 have, need = tonumber(a), tonumber(b)
             end
-            -- Kill objectives are clickable; others are shown for tracking
-            row.mob = (o.type == "monster" and not o.done and name ~= "") and name or nil
+            -- Kill and item objectives are clickable while there are some left to do.
+            -- An item's mob is found by the hunt: its tooltip lists the item, or its name is in the item's.
+            row.item = o.type == "item" or nil
+            if row.item then name = QM.ObjectiveText(o.text) end
+            row.mob = (not o.done and name ~= "") and name or nil
             row.objective = QM.ObjectiveText(o.text)
             row:EnableMouse(row.mob ~= nil)
             local selected
@@ -1685,9 +1768,9 @@ function RefreshQuests()
     qContent:SetHeight(math.max(1, n * QUEST_ROW_H))
     questLines = n
     ClampQuests()
-    if #list > 0 then qHint:SetText("Click a mob to search for it.")
-    elseif db.questZoneOnly ~= false and ZoneName() ~= "" then qHint:SetText("No kill quests in " .. ZoneName() .. ".")
-    else qHint:SetText("No kill quests in your log.") end
+    if #list > 0 then qHint:SetText("Click an objective to search for its mob.")
+    elseif db.questZoneOnly ~= false and ZoneName() ~= "" then qHint:SetText("No kill or collect quests in " .. ZoneName() .. ".")
+    else qHint:SetText("No kill or collect quests in your log.") end
 end
 
 local function ApplyZoneBtn()
@@ -1710,7 +1793,7 @@ zoneBtn:SetScript("OnClick", function()
 end)
 zoneBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:AddLine(db.questZoneOnly ~= false and "Showing kill quests in this zone" or "Showing kill quests in all zones")
+    GameTooltip:AddLine(db.questZoneOnly ~= false and "Showing kill and collect quests in this zone" or "Showing kill and collect quests in all zones")
     GameTooltip:AddLine("Click to switch.", 0.8, 0.8, 0.8)
     GameTooltip:Show()
 end)
@@ -1761,7 +1844,7 @@ local function ClearSearch()
     appliedKey, pendingName, lastFoundGUID = nil, nil, nil
     markedGUID, markedIndex = nil, nil
     questHunt = nil
-    pick.guid = nil
+    pick.guid, pick.adopted, pick.clearAfterCombat, pick.sameTarget = nil, nil, nil, nil
     edit:SetText("")
     edit:ClearFocus()
     picker:Hide()
@@ -1873,7 +1956,7 @@ local events = CreateFrame("Frame")
 for _, e in ipairs({ "ADDON_LOADED",
     "PLAYER_TARGET_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
     "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "RAID_TARGET_UPDATE",
-    "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA", "PLAYER_LOGIN", "UPDATE_BINDINGS" }) do
+    "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "UNIT_PET", "PET_BAR_UPDATE", "QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA", "PLAYER_LOGIN", "UPDATE_BINDINGS" }) do
     events:RegisterEvent(e)
 end
 pcall(events.RegisterEvent, events, "GLOBAL_MOUSE_DOWN") -- click elsewhere closes the drop-down lists
@@ -1922,13 +2005,20 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         return
     elseif event == "PLAYER_TARGET_CHANGED" then
         -- Not from a Find press: you picked this target yourself
+        -- Your Mark pick stopped being your target, nothing else targeted, not from a
+        -- Find press: it died (WoW drops the target) or you deselected it
+        local lost = pick.adopted and pick.sameTarget and db.name and not UnitExists("target")
+            and GetTime() - pick.findAt > 0.5
         if GetTime() - pick.findAt > 0.5 then pick.guid = TargetGUID() end
+        pick.sameTarget = false -- your Mark pick is no longer the target
+        if lost then pick.ClearPick() end
         CheckTarget()
         UpdateInfo()
         HideDeadPortraitMarker()
         QueueRefresh()
-    elseif event == "PLAYER_SPECIALIZATION_CHANGED" or event == "SPELLS_CHANGED" then
-        -- New spec or spells: the cast spell and the list follow it
+    elseif event == "PLAYER_SPECIALIZATION_CHANGED" or event == "SPELLS_CHANGED"
+        or (event == "UNIT_PET" and arg1 == "player") or event == "PET_BAR_UPDATE" then
+        -- New spec, spells or pet: the cast spell and the list follow it
         if settings:IsShown() then RebuildSpellList() end
         UpdateSettings()
         QueueRefresh()
@@ -1944,6 +2034,11 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
     elseif event == "PLAYER_REGEN_DISABLED" then
         listHeader:SetText("Nearby: paused in combat")
     elseif event == "PLAYER_REGEN_ENABLED" then
+        if pick.clearAfterCombat then -- a search cleared in combat: the Refresh below updates the button
+            pick.clearAfterCombat = nil
+            -- the mob you clicked during the fight (its ID may have been hidden then) is ready for Mark
+            if not pick.guid and UnitExists("target") and not UnitIsDead("target") then pick.guid = TargetGUID() end
+        end
         UpdateInfo()
         if pendingName then
             local text = pendingName
@@ -1987,8 +2082,42 @@ C_Timer.NewTicker(0.2, function() if db and f:IsShown() then UpdateRangeTint() e
 
 -- Once a second: hide a dead target's leftover portrait marker, and (window open)
 -- catch changes WoW sends no event for (a marked mob dying, names loading late).
+-- A mob you picked yourself (Mark) is done: clear the search right away, so clicking the
+-- next mob and pressing Mark works without Clear. "Done" = it died while targeted, or it
+-- stopped being your target with nothing else targeted (WoW drops your target when the
+-- mob dies; also when you deselect it). In combat the box and search clear at once; the
+-- Find/Mark button (locked by the game in combat) catches up when combat ends.
+-- Only for your own picks, never typed, quest or Find searches.
+function pick.ClearPick()
+    pick.adopted, pick.sameTarget = nil, nil
+    if InCombatLockdown() then
+        db.name = nil -- the same as Clear, minus what can't change in combat
+        appliedKey, pendingName, lastFoundGUID = nil, nil, nil
+        markedGUID, markedIndex = nil, nil
+        questHunt = nil
+        pick.guid = nil
+        edit:SetText("")
+        edit:ClearFocus()
+        picker:Hide()
+        pick.clearAfterCombat = true -- the button follows when combat ends
+    else
+        lastClear = 0
+        ClearSearch()
+    end
+    SetStatus("Search cleared. Click your next mob and press Mark.")
+end
+function pick.CheckDead() -- still targeted and dead
+    if not pick.adopted or not db.name or not UnitExists("target") then return end
+    -- Is your target still that mob? By its ID; when the game hides IDs (it can in
+    -- combat), by it still being the target you had when you pressed Mark.
+    local tg = TargetGUID()
+    local same = (tg and tg == pick.adopted) or ((not tg or pick.adopted == true) and pick.sameTarget)
+    local okD, dead = pcall(UnitIsDead, "target")
+    if same and okD and dead and not IsSecret(dead) then pick.ClearPick() end
+end
 C_Timer.NewTicker(1, function()
     if not db then return end
+    pick.CheckDead()
     HideDeadPortraitMarker()
     if f:IsShown() then UpdateInfo() end -- the info line is only drawn in the window
     Refresh()
@@ -2027,7 +2156,11 @@ function QM.PrintDebug()
     else
         Print("No quest hunt (search not started from the Quests panel).")
     end
+    Print("In combat: " .. (InCombatLockdown() and "yes" or "no") .. ". Mark pick: "
+        .. (pick.adopted and (pick.sameTarget and "watching (still targeted)" or "watching") or "none") .. ".")
     if not UnitExists("target") then Print("No target: target a mob to see its tooltip lines.") return end
+    local g = UnitGUID("target")
+    Print("Target ID: " .. (g == nil and "none" or IsSecret(g) and "hidden from addons" or "readable") .. ".")
     if not C_TooltipInfo or not C_TooltipInfo.GetUnit then Print("Tooltip data: not available on this client.") return end
     local ok, data = pcall(C_TooltipInfo.GetUnit, "target")
     if not ok or type(data) ~= "table" or type(data.lines) ~= "table" then Print("Tooltip data: none.") return end
