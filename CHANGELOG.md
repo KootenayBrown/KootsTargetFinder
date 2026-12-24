@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.30.1
+
+Changes
+- Mob killed: when the mob you found dies, the window says "Mob killed." From a quest with more to do, it adds "Press Find to go to the next mob."
+- Quests panel: finished quests stay in the list, below the ones still in progress. The panel sits under the window at the same width; drag a bottom corner to make it taller (up to twice the window's height) and scroll for the rest.
+- Window: one fixed size, with the version moved to the Koot's minimap tooltip. Your target's notes (Elite, Rare, Skinnable) get their own line, so nothing is cut off.
+- Casting and alerts: right-click the spell icon next to Clear to change the spell. The speaker turns the found sound on or off; pick the sound in Settings. Ping on Find always uses the Attack ping.
+- Your game settings are left alone: Walk to target is gone. If an earlier version left Click-to-Move changed, your own setting is put back.
+- Koot's Addons: the minimap menu lists every Koot's addon you have running, and Target Finder's Options page explains each feature.
+
 ## 1.30.0
 
 Changes

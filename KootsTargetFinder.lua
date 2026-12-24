@@ -14,13 +14,13 @@ local MAX_ROWS, ROW_H = 25, 20
 local LIST_TOP = 122   -- rows start below the header and the Name/Guild labels
 local BOTTOM = 34      -- space for the status line
 local INFO_H = 16      -- extra height of your target's row, for its info line
-local MIN_W, MIN_H, MAX_W, MAX_H = 310, 190, 560, 640
 local DEFAULT_W, DEFAULT_H = 310, LIST_TOP + 4 * ROW_H + BOTTOM
 local LOGO = "Interface\\AddOns\\KootsTargetFinder\\Logo"
 local GOLD = { 0.90, 0.72, 0.30 }      -- borders, title, labels
 local BG = { 0.07, 0.09, 0.13, 0.94 }  -- dark slate panel
 local MAX_RECENT = 5
--- Found sounds, cycled with the speaker button. Sounds this client lacks are skipped.
+-- Found sounds, picked in Settings (the speaker on the title bar turns the sound on or off).
+-- Sounds this client lacks are skipped.
 local SOUNDS = {}
 for _, s in ipairs({
     { name = "Raid warning", kit = SOUNDKIT.RAID_WARNING },
@@ -29,7 +29,6 @@ for _, s in ipairs({
 }) do
     if s.kit then SOUNDS[#SOUNDS + 1] = s end
 end
-SOUNDS[#SOUNDS + 1] = { name = "Off" }
 
 local db                         -- saved settings (KootsTargetFinderDB)
 local charDB                     -- per-character settings: cast spell per spec (KootsTargetFinderCharDB)
@@ -40,6 +39,7 @@ local lastFoundGUID              -- last announced match (sound plays once per u
 local markedGUID, markedIndex    -- unit Find marked, and with which marker (1-8)
 local plateCount = 0             -- nameplates seen in the last scan
 local infoText = ""              -- mob info for your target, drawn under its row
+local infoNotes = ""             -- its notes (rank, skinning), on a second line when there are any
 
 ----------------------------------------------------------------------
 -- Helpers
@@ -118,8 +118,6 @@ local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 title:SetPoint("LEFT", logo, "RIGHT", 5, 0)
 title:SetText("Koot's Target Finder")
 title:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
-local titleVer = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-titleVer:SetPoint("LEFT", title, "RIGHT", 5, 0)
 
 local divider = f:CreateTexture(nil, "ARTWORK")
 divider:SetHeight(1)
@@ -145,25 +143,14 @@ exactBtn.text:SetText("Exact")
 exactBtn:SetHighlightTexture("Interface\\Buttons\\WHITE8x8")
 exactBtn:GetHighlightTexture():SetVertexColor(1, 1, 1, 0.08)
 
--- Speaker: which sound plays when a match is found
-local soundBtn = CreateFrame("Button", nil, f)
--- The version after the title: full ("v1.28.0-test2"), else without the test number, else hidden,
--- whichever fits before the title bar's buttons at the window's current width.
-local function FitTitleVersion()
-    local used = 9 + 16 + 5 + title:GetStringWidth() + 5        -- logo and title
-    local buttons = (f:GetRight() and soundBtn:GetLeft()) and (f:GetRight() - soundBtn:GetLeft()) or 154
-    local room = f:GetWidth() - used - buttons - 4
-    for _, text in ipairs({ "v" .. VERSION, "v" .. tostring(VERSION):gsub("%-test%d+$", "") }) do
-        titleVer:SetText(text)
-        if titleVer:GetStringWidth() <= room then titleVer:Show() return end
-    end
-    titleVer:Hide()
-end
-soundBtn:SetSize(16, 16)
-soundBtn:SetPoint("RIGHT", exactBtn, "LEFT", -5, 0)
-soundBtn.icon = soundBtn:CreateTexture(nil, "ARTWORK")
-soundBtn.icon:SetAllPoints()
-soundBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+-- Speaker: the found sound on or off (which sound: Settings)
+local speakerBtn = CreateFrame("Button", nil, f)
+speakerBtn:SetSize(16, 16)
+speakerBtn:SetPoint("RIGHT", exactBtn, "LEFT", -5, 0)
+speakerBtn.icon = speakerBtn:CreateTexture(nil, "ARTWORK")
+speakerBtn.icon:SetAllPoints()
+speakerBtn:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+local soundBtn -- the Found sound button, in Settings (made there)
 
 local edit = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
 edit:SetHeight(20)
@@ -285,11 +272,18 @@ for i = 1, MAX_ROWS do
     row.info:SetJustifyH("LEFT")
     row.info:SetWordWrap(false)
     row.info:SetTextColor(0.65, 0.8, 0.95)
+    -- Notes (rank, skinning) on their own line under it
+    row.notes = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    row.notes:SetPoint("TOPLEFT", row.info, "BOTTOMLEFT", 0, -2)
+    row.notes:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+    row.notes:SetJustifyH("LEFT")
+    row.notes:SetWordWrap(false)
+    row.notes:SetTextColor(0.65, 0.8, 0.95)
     row:Hide()
     rows[i] = row
 end
 
--- Gear (bottom right, beside the resize grip): opens the settings panel
+-- Gear (bottom right): opens the settings panel
 local gearBtn = CreateFrame("Button", nil, f)
 gearBtn:SetSize(16, 16)
 gearBtn:SetPoint("BOTTOMRIGHT", -24, 4)
@@ -309,17 +303,6 @@ status:SetPoint("BOTTOMRIGHT", -64, 10)
 status:SetJustifyH("LEFT")
 status:SetWordWrap(false)
 
--- Walk hint above the status line: "Press ` to walk there" after a find
-local walkHint = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-walkHint:SetPoint("BOTTOMLEFT", status, "TOPLEFT", 0, 3)
-
--- The key bound to the game's Interact With Target, as shown in Keybindings
-local function InteractKey()
-    local key = GetBindingKey and GetBindingKey("INTERACTTARGET")
-    if not key or key == "" then return nil end
-    return (GetBindingText and GetBindingText(key)) or key
-end
-
 local function SetStatus(text, r, g, b, big)
     status:SetFontObject(big and "GameFontNormalLarge" or "GameFontHighlightSmall")
     -- small messages may use 2 lines, so they stay readable in a narrow window
@@ -327,17 +310,15 @@ local function SetStatus(text, r, g, b, big)
     if status.SetMaxLines then status:SetMaxLines(big and 1 or 2) end
     status:SetText(text)
     status:SetTextColor(r or 1, g or 1, b or 1)
-    local key = big and db and db.walkToTarget and InteractKey()
-    walkHint:SetText(key and ("Press " .. key .. " to walk there") or "")
 end
 
--- Resize grip
-local grip = CreateFrame("Button", nil, f)
-grip:SetSize(16, 16)
-grip:SetPoint("BOTTOMRIGHT", -4, 4)
-grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
-grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
-grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+-- The window has a fixed size (1.30.1). Resize grips are on the Quests panel only (height),
+-- with the left one mirrored so it can be reached at the right edge of the screen.
+local function MirrorGrip(g)
+    for _, t in ipairs({ g:GetNormalTexture(), g:GetHighlightTexture(), g:GetPushedTexture() }) do
+        if t and t.SetTexCoord then t:SetTexCoord(1, 0, 0, 1) end
+    end
+end
 
 ----------------------------------------------------------------------
 -- Matching
@@ -648,7 +629,7 @@ local function UpdateMacros()
     if pick.mark then
         label = "Mark"
         local macro = db.marker > 0 and ("/tm [exists] !" .. db.marker) or "/stopmacro" -- !: add only
-        if db.pingOnFind then macro = macro .. "\n/ping [@target,exists,nodead]" end
+        if db.pingOnFind then macro = macro .. "\n/ping [@target,exists,nodead] attack" end
         if btn:GetAttribute("macrotext") ~= macro then btn:SetAttribute("macrotext", macro) end
     elseif db.name then
         local macro
@@ -679,7 +660,7 @@ local function UpdateMacros()
             end
             -- Ping on Find: only on the press that finds it (not on every spam), live mobs only
             if db.pingOnFind and not targetMatches then
-                macro = macro .. "\n/ping [@target,exists,nodead]"
+                macro = macro .. "\n/ping [@target,exists,nodead] attack"
             end
         end
         if btn:GetAttribute("macrotext") ~= macro then btn:SetAttribute("macrotext", macro) end
@@ -707,7 +688,7 @@ end
 -- Nearby list
 ----------------------------------------------------------------------
 local function VisibleRowCount(withInfo)
-    local n = math.floor((f:GetHeight() - LIST_TOP - BOTTOM - (withInfo and INFO_H or 0)) / ROW_H)
+    local n = math.floor((f:GetHeight() - LIST_TOP - BOTTOM - (withInfo and INFO_H * (infoNotes ~= "" and 2 or 1) or 0)) / ROW_H)
     return math.max(0, math.min(n, MAX_ROWS))
 end
 
@@ -744,7 +725,9 @@ local function DrawList(plateCount)
             local withInfo = isTarget and showInfo
             row.info:SetText(withInfo and infoText or "")
             row.info:SetShown(withInfo)
-            row:SetHeight(withInfo and (ROW_H + INFO_H) or ROW_H)
+            row.notes:SetText(withInfo and infoNotes or "")
+            row.notes:SetShown(withInfo and infoNotes ~= "")
+            row:SetHeight(withInfo and (ROW_H + INFO_H * (infoNotes ~= "" and 2 or 1)) or ROW_H)
             row.guild:SetText(m.guild and ("<" .. m.guild .. ">") or "")
             if m.guild then anyGuild = true end
             local fs = row.name
@@ -872,8 +855,8 @@ end
 
 local function UpdateInfo() -- builds infoText for the target's row
     if InCombatLockdown() then return end -- most of this is hidden in combat
-    if not UnitExists("target") then infoText = "" return end
-    local parts = {}
+    if not UnitExists("target") then infoText, infoNotes = "", "" return end
+    local parts, notes = {}, {} -- line 1: level, type, Melee or Caster; line 2: notes (rank, skinning)
     local level = Safe(UnitLevel, "target")
     if level then parts[#parts + 1] = (level < 0) and "Level ??" or ("Level " .. level) end
     if UnitIsPlayer("target") then
@@ -882,7 +865,7 @@ local function UpdateInfo() -- builds infoText for the target's row
         parts[#parts + 1] = "Player"
     else
         local rank = RANKS[Safe(UnitClassification, "target") or ""]
-        if rank then parts[#parts + 1] = rank end
+        if rank then notes[#notes + 1] = rank end
         local ctype = Safe(UnitCreatureType, "target")
         if ctype then parts[#parts + 1] = ctype end
         -- Melee or caster: a mana user or a caster class is almost always a caster
@@ -892,12 +875,13 @@ local function UpdateInfo() -- builds infoText for the target's row
         parts[#parts + 1] = caster and "Caster" or "Melee"
         if UnitIsDead("target") then
             local skin = CorpseSkinnable()
-            if skin then parts[#parts + 1] = "Skinnable" end
+            if skin then notes[#notes + 1] = "Skinnable" end
         elseif ctype and SKIN_TYPES[ctype] then
-            parts[#parts + 1] = "Possibly skinnable"
+            notes[#notes + 1] = "Possibly skinnable"
         end
     end
     infoText = table.concat(parts, "  ·  ")
+    infoNotes = table.concat(notes, "  ·  ")
 end
 
 ----------------------------------------------------------------------
@@ -918,32 +902,35 @@ local function FlashFound()
 end
 
 local function CurrentSound()
-    if not SOUNDS[db.sound or 1] then db.sound = 1 end
+    if db.sound and not SOUNDS[db.sound] then -- before 1.30.1 "Off" was a fourth choice
+        db.soundOff, db.sound = true, 1
+    end
     return SOUNDS[db.sound or 1]
 end
 
-local function PlayFoundSound()
+local function PlayFoundSound(preview) -- preview: play it even when the sound is off
     local s = CurrentSound()
-    if s and s.kit then PlaySound(s.kit) end
+    if s and s.kit and (preview or not db.soundOff) then PlaySound(s.kit) end
 end
 
 local function ApplySound()
-    local s = CurrentSound()
-    soundBtn.icon:SetTexture("Interface\\AddOns\\KootsTargetFinder\\" .. (s.kit and "Speaker" or "Muted"))
+    CurrentSound()
+    speakerBtn.icon:SetTexture("Interface\\AddOns\\KootsTargetFinder\\" .. (db.soundOff and "Muted" or "Speaker"))
+    if soundBtn then soundBtn:SetText(CurrentSound().name) end
 end
 
-soundBtn:SetScript("OnClick", function()
-    db.sound = (db.sound or 1) % #SOUNDS + 1
+speakerBtn:SetScript("OnClick", function() -- one click: on or off
+    db.soundOff = not db.soundOff or nil
     ApplySound()
     PlayFoundSound()
 end)
-soundBtn:SetScript("OnEnter", function(self)
+speakerBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:AddLine("Found sound: " .. CurrentSound().name)
-    GameTooltip:AddLine("Click to change", 0.8, 0.8, 0.8)
+    GameTooltip:AddLine("Found sound: " .. (db.soundOff and "off" or CurrentSound().name))
+    GameTooltip:AddLine("Click to turn it " .. (db.soundOff and "on" or "off") .. ". Pick the sound in Settings.", 0.8, 0.8, 0.8)
     GameTooltip:Show()
 end)
-soundBtn:SetScript("OnLeave", GameTooltip_Hide)
+speakerBtn:SetScript("OnLeave", GameTooltip_Hide)
 
 -- Remember searches that found something (newest first, max 5)
 local function AddRecent(text)
@@ -965,6 +952,7 @@ function SetSearch(text, fromBox, keepHunt)
     if not keepHunt then questHunt = nil end
     pick.guid = nil -- a new search: Find searches, even with something targeted
     pick.adopted, pick.clearAfterCombat, pick.sameTarget = nil, nil, nil -- (Mark sets its mob again right after)
+    pick.found, pick.foundSame, pick.killed = nil, nil, nil
     local key = tostring(db.exact) .. "|" .. text
     if key == appliedKey then return end
     if InCombatLockdown() then
@@ -991,9 +979,11 @@ end
 -- Announce when your target matches (any way you got it)
 local function CheckTarget()
     if not db.name or InCombatLockdown() or not UnitExists("target") then return end
+    if UnitIsDead("target") then return end -- a kill gets its own message (pick.CheckKilled)
     local name = UnitMatches("target")
     if not name then return end
     local guid = TargetGUID()
+    pick.found, pick.foundSame = guid or true, true -- watched for the kill (true: ID hidden)
     if guid ~= lastFoundGUID then
         lastFoundGUID = guid
         PlayFoundSound()
@@ -1178,7 +1168,7 @@ markerBtn:SetScript("OnLeave", GameTooltip_Hide)
 
 -- Settings panel: its own locals stay inside this block, so they don't count
 -- toward the 200-local cap for the rest of the file. Parts used elsewhere:
-local settings, ApplyWalk, UpdateSettings, RebuildSpellList, ToggleSettings
+local settings, UpdateSettings, RebuildSpellList, ToggleSettings
 do
 ----------------------------------------------------------------------
 -- Settings panel: cast spell picker (offensive spells from your spellbook)
@@ -1227,7 +1217,7 @@ local function GetOffensiveSpells()
 end
 
 settings = CreateFrame("Frame", "KootsTargetFinderSettings", f, "BackdropTemplate")
-settings:SetSize(280, 452)
+settings:SetSize(280, 440)
 settings:SetPoint("TOPRIGHT", f, "TOPLEFT", -4, 0)  -- to the left of the window
 settings:SetFrameStrata("DIALOG")
 settings:EnableMouse(true)
@@ -1278,7 +1268,7 @@ listLabel:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
 -- Scrolling list of spells
 local scroll = CreateFrame("ScrollFrame", nil, settings, "UIPanelScrollFrameTemplate")
 scroll:SetPoint("TOPLEFT", 10, -138)
-scroll:SetPoint("BOTTOMRIGHT", -30, 174)
+scroll:SetPoint("BOTTOMRIGHT", -30, 162)
 local content = CreateFrame("Frame", nil, scroll)
 content:SetSize(196, 1)
 scroll:SetScrollChild(content)
@@ -1286,48 +1276,42 @@ settings:SetScript("OnSizeChanged", function(self) content:SetWidth(math.max(1, 
 local spellRows = {}
 
 local typedLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-typedLabel:SetPoint("BOTTOMLEFT", 12, 152)
+typedLabel:SetPoint("BOTTOMLEFT", 12, 140)
 typedLabel:SetText("Or type a spell name, then Enter:")
 typedLabel:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
 local typed = CreateFrame("EditBox", nil, settings, "InputBoxTemplate")
 typed:SetHeight(20)
-typed:SetPoint("BOTTOMLEFT", 18, 124)
-typed:SetPoint("BOTTOMRIGHT", -12, 124)
+typed:SetPoint("BOTTOMLEFT", 18, 112)
+typed:SetPoint("BOTTOMRIGHT", -12, 112)
 
--- Ping on Find: pings the mob when Find first targets it, so you can spot it
+-- Found sound: which sound plays when Find finds a mob. The button moves to the next one and
+-- plays it (the speaker on the title bar turns the sound on or off).
+local soundLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+soundLabel:SetPoint("BOTTOMLEFT", 12, 86)
+soundLabel:SetText("Found sound:")
+soundBtn = CreateFrame("Button", nil, settings, "UIPanelButtonTemplate")
+soundBtn:SetSize(120, 20)
+soundBtn:SetPoint("LEFT", soundLabel, "RIGHT", 8, 0)
+soundBtn:SetScript("OnClick", function()
+    db.sound = (db.sound or 1) % #SOUNDS + 1
+    ApplySound()
+    PlayFoundSound(true)
+end)
+soundBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Found sound: " .. CurrentSound().name)
+    GameTooltip:AddLine("Click for the next sound. The speaker on the title bar turns it on or off.", 0.8, 0.8, 0.8)
+    GameTooltip:Show()
+end)
+soundBtn:SetScript("OnLeave", GameTooltip_Hide)
+
+-- Ping on Find: pings the mob (with the Attack ping) when Find first targets it, so you can spot it
 local pingCheck = CreateFrame("CheckButton", nil, settings, "UICheckButtonTemplate")
 pingCheck:SetSize(24, 24)
-pingCheck:SetPoint("BOTTOMLEFT", 8, 92)
+pingCheck:SetPoint("BOTTOMLEFT", 8, 52)
 local pingLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 pingLabel:SetPoint("LEFT", pingCheck, "RIGHT", 2, 0)
 pingLabel:SetText("Ping the mob when Find targets it")
-
--- Walk to target: turns the game's Click-to-Move on while the window is open,
--- so the Interact With Target key walks you to your target (then loots, skins).
--- Your own Click-to-Move setting comes back when the window closes.
-local walkCheck = CreateFrame("CheckButton", nil, settings, "UICheckButtonTemplate")
-walkCheck:SetSize(24, 24)
-walkCheck:SetPoint("BOTTOMLEFT", 8, 66)
-local walkLabel = settings:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-walkLabel:SetPoint("LEFT", walkCheck, "RIGHT", 2, 0)
-walkLabel:SetText("Walk to target with my Interact key")
-local walkKey = settings:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-walkKey:SetPoint("BOTTOMLEFT", 12, 52)
-walkKey:SetPoint("RIGHT", -10, 0)
-walkKey:SetJustifyH("LEFT")
-
-function ApplyWalk()
-    if not db then return end
-    local want = db.walkToTarget and f:IsShown()
-    if want and db.ctmRestore == nil then
-        local cur = GetCVar and GetCVar("autoInteract") or "0"
-        db.ctmRestore = cur
-        if cur ~= "1" then pcall(SetCVar, "autoInteract", "1") end
-    elseif not want and db.ctmRestore ~= nil then
-        pcall(SetCVar, "autoInteract", db.ctmRestore)
-        db.ctmRestore = nil
-    end
-end
 
 -- Background opacity: fades the slate backgrounds of every panel. Text,
 -- buttons, icons and borders stay sharp.
@@ -1394,16 +1378,7 @@ function UpdateSettings()
         syncingSlider = nil
     end
     ApplyOpacity()
-    walkCheck:SetChecked(db.walkToTarget and true or false)
     pingCheck:SetChecked(db.pingOnFind and true or false)
-    local key = InteractKey()
-    if key then
-        walkKey:SetText("Your Interact key: " .. key .. ". Find, then press it to walk there.")
-        walkKey:SetTextColor(1, 1, 0) -- bright yellow
-    else
-        walkKey:SetText("No key set: Keybindings > Targeting > Interact With Target")
-        walkKey:SetTextColor(1, 0.45, 0.45)
-    end
     castCheck:SetChecked(CastOnFind())
     local spell = CastSpellName()
     curLabel:SetText(SpecKey() == "default" and "Cast spell:" or "Cast spell for this spec:")
@@ -1492,12 +1467,6 @@ pingCheck:SetScript("OnClick", function(self)
     Refresh()
 end)
 
-walkCheck:SetScript("OnClick", function(self)
-    db.walkToTarget = self:GetChecked() and true or false
-    ApplyWalk()
-    UpdateSettings()
-end)
-
 castCheck:SetScript("OnClick", function(self)
     if InCombatLockdown() then self:SetChecked(CastOnFind()) Print("Can't change this during combat.") return end
     charDB.castOnFind = self:GetChecked() and true or false
@@ -1522,9 +1491,11 @@ function ToggleSettings()
 end
 gearBtn:SetScript("OnClick", ToggleSettings)
 
--- Cast toggle: no spell chosen opens Settings; otherwise turns casting on or off
-castBtn:SetScript("OnClick", function()
-    if not CastSpellName() then
+-- Cast toggle: left-click turns casting on or off (no spell chosen: opens Settings);
+-- right-click opens Settings to change the spell
+castBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+castBtn:SetScript("OnClick", function(_, mouse)
+    if mouse == "RightButton" or not CastSpellName() then
         if not settings:IsShown() then ToggleSettings() end
         return
     end
@@ -1538,7 +1509,7 @@ castBtn:SetScript("OnEnter", function(self)
     local spell = CastSpellName()
     if spell then
         GameTooltip:AddLine((spell == PET.MARK and PET.Name(spell) or ("Cast " .. spell)) .. " on Find: " .. (CastOnFind() and "|cff40ff40on|r" or "|cffff4040off|r"))
-        GameTooltip:AddLine("Click to turn " .. (CastOnFind() and "off" or "on") .. ".", 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("Click to turn " .. (CastOnFind() and "off" or "on") .. ". Right-click to change the spell.", 0.8, 0.8, 0.8)
     else
         GameTooltip:AddLine("No cast spell")
         GameTooltip:AddLine("Click to pick one in Settings.", 0.8, 0.8, 0.8)
@@ -1558,7 +1529,7 @@ end -- Settings panel
 
 -- Quest sidekick: its own locals stay inside this block, so they don't count
 -- toward the 200-local cap for the rest of the file. Parts used elsewhere:
-local quests, ClampQuests, qGrip, QueueQuests, ShowQuests, ToggleQuests
+local quests, ClampQuests, qGrip, qGripL, QueueQuests, ShowQuests, ToggleQuests, AlignQuests
 do
 
 ----------------------------------------------------------------------
@@ -1567,12 +1538,13 @@ do
 local QUEST_ROW_H = 18
 -- Width: never narrower than the main window, wide enough for long names at most.
 -- Height: only as tall as the lines it shows (up to 15, then it scrolls), never taller.
-local Q_MAX_W, Q_MAX_LINES, Q_MIN_LINES = 480, 15, 3
+local Q_MIN_LINES = 3
 local Q_CHROME = 48 + 22 -- title, hint and divider above the list, grip below it
 quests = CreateFrame("Frame", "KootsTargetFinderQuests", f, "BackdropTemplate")
 local Q_DEFAULT_H = 220
 quests:SetSize(DEFAULT_W, Q_DEFAULT_H)
-quests:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -4) -- under the window, moves with it, sized on its own
+quests:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -4) -- under the window, as wide as it (AlignQuests)
+quests:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -4)
 quests:EnableMouse(true)
 StylePanel(quests)
 quests:Hide()
@@ -1613,46 +1585,55 @@ quests:SetScript("OnSizeChanged", function(self) qContent:SetWidth(math.max(1, s
 
 local questLines = 0 -- lines in the list right now
 local function QuestBounds()
-    local minW = f:GetWidth()
-    local maxW = math.max(minW, Q_MAX_W)
-    local maxH = Q_CHROME + math.min(questLines, Q_MAX_LINES) * QUEST_ROW_H
     local minH = Q_CHROME + math.min(questLines, Q_MIN_LINES) * QUEST_ROW_H
-    return minW, maxW, minH, maxH
+    local maxH = Q_CHROME + questLines * QUEST_ROW_H -- tall enough to show every line, no taller
+    maxH = math.min(maxH, f:GetHeight() * 2)          -- at most twice the window (the rest scrolls)
+    local bottom = f:GetBottom()                      -- and never past the bottom of the screen
+    if type(bottom) == "number" then maxH = math.min(maxH, bottom - 8) end
+    return minH, math.max(minH, maxH)
 end
--- size the panel from the size you chose (saved), within what its content allows
-function ClampQuests(w, h)
-    local minW, maxW, minH, maxH = QuestBounds()
-    w = w or (db and db.questSize and db.questSize[1]) or DEFAULT_W
+-- The panel is as wide as the window and sits right under it; only its height changes (saved),
+-- so you can pull it down to see every quest it lists.
+function ClampQuests(h)
+    local minH, maxH = QuestBounds()
     h = h or (db and db.questSize and db.questSize[2]) or Q_DEFAULT_H
-    quests:SetSize(math.max(minW, math.min(maxW, w)), math.max(minH, math.min(maxH, h)))
+    quests:SetHeight(math.max(minH, math.min(maxH, h)))
 end
-
--- Resize grip for the quest panel (works like the window's: only dragging counts)
-qGrip = CreateFrame("Button", nil, quests)
-qGrip:SetSize(16, 16)
-qGrip:SetPoint("BOTTOMRIGHT", -4, 4)
-qGrip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
-qGrip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
-qGrip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
-qGrip:SetScript("OnMouseDown", function()
-    if db.locked then return end
-    local scale = quests:GetEffectiveScale()
-    local startX, startY = GetCursorPosition()
-    local startW, startH = quests:GetSize()
-    qGrip:SetScript("OnUpdate", function()
-        local x, y = GetCursorPosition()
-        local w = startW + (x - startX) / scale
-        local h = startH - (y - startY) / scale
-        local minW, maxW, minH, maxH = QuestBounds()
-        quests:SetSize(math.max(minW, math.min(maxW, w)), math.max(minH, math.min(maxH, h)))
+function AlignQuests()
+    quests:ClearAllPoints()
+    quests:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -4)
+    quests:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -4)
+end
+-- Height grips on both bottom corners (the left one mirrored); only dragging counts
+local function QGrip(point, x)
+    local g = CreateFrame("Button", nil, quests)
+    g:SetSize(16, 16)
+    g:SetPoint(point, x, 4)
+    g:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    g:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    g:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    if point == "BOTTOMLEFT" then MirrorGrip(g) end
+    g:SetScript("OnMouseDown", function()
+        if db.locked then return end
+        local scale = quests:GetEffectiveScale()
+        local _, startY = GetCursorPosition()
+        local startH = quests:GetHeight()
+        g:SetScript("OnUpdate", function()
+            local _, y = GetCursorPosition()
+            ClampQuests(startH - (y - startY) / scale)
+        end)
     end)
-end)
-qGrip:SetScript("OnMouseUp", function()
-    if not qGrip:GetScript("OnUpdate") then return end
-    qGrip:SetScript("OnUpdate", nil)
-    db.questSize = { quests:GetWidth(), quests:GetHeight() }
-end)
-qGrip:SetScript("OnHide", function() qGrip:SetScript("OnUpdate", nil) end)
+    g:SetScript("OnMouseUp", function()
+        if not g:GetScript("OnUpdate") then return end
+        g:SetScript("OnUpdate", nil)
+        db.questSize = { f:GetWidth(), quests:GetHeight() }
+    end)
+    g:SetScript("OnHide", function() g:SetScript("OnUpdate", nil) end)
+    return g
+end
+f:HookScript("OnDragStop", function() ClampQuests() end) -- moved lower: less room below for the panel
+qGrip = QGrip("BOTTOMRIGHT", -4)
+qGripL = QGrip("BOTTOMLEFT", 4)
 local qRows = {}
 
 -- Words that end a kill objective but aren't part of the mob's name
@@ -1683,9 +1664,9 @@ end
 -- Quests from the quest log: kill objectives and item objectives (an item a mob
 -- drops), only quests that still have one to do, and (with This zone on) only
 -- under your zone's heading.
-local function ReadQuests()
+local function ReadQuests(allZones)
     local list = {}
-    local zoneOnly = db.questZoneOnly ~= false
+    local zoneOnly = not allZones and db.questZoneOnly ~= false
     local here = ZoneName():lower()
     -- class quests sit under your class's heading ("Warlock"): shown with This zone too
     local okC, cls = pcall(UnitClass, "player")
@@ -1699,9 +1680,9 @@ local function ReadQuests()
                 if not o.done then left = true end
             end
         end
-        if not left then return end -- no kill or item objectives, or all of them done
+        if #kills == 0 then return end -- no kill or item objectives: nothing to find
         if zoneOnly and zone and here ~= "" and zone:lower() ~= here and (cls == "" or zone:lower() ~= cls) then return end
-        list[#list + 1] = { title = title, objectives = kills }
+        list[#list + 1] = { title = title, objectives = kills, done = not left }
     end
     if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetQuestObjectives then
         for i = 1, C_QuestLog.GetNumQuestLogEntries() do
@@ -1732,7 +1713,11 @@ local function ReadQuests()
             end
         end
     end
-    return list
+    -- Quests still in progress first, finished ones (ready to turn in) after; each group keeps the log's order
+    local sorted = {}
+    for _, q in ipairs(list) do if not q.done then sorted[#sorted + 1] = q end end
+    for _, q in ipairs(list) do if q.done then sorted[#sorted + 1] = q end end
+    return sorted
 end
 
 local RefreshQuests -- defined below
@@ -1792,8 +1777,8 @@ function RefreshQuests()
         row:EnableMouse(false)
         row.sel:Hide()
         row.text:SetPoint("LEFT", 4, 0)
-        row.text:SetText(q.title)
-        row.text:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+        row.text:SetText((q.done and "|TInterface\\RaidFrame\\ReadyCheck-Ready:12|t " or "") .. q.title)
+        if q.done then row.text:SetTextColor(0.3, 1, 0.3) else row.text:SetTextColor(GOLD[1], GOLD[2], GOLD[3]) end
         row.count:SetText("")
         row:Show()
         for _, o in ipairs(q.objectives) do
@@ -1805,11 +1790,11 @@ function RefreshQuests()
                 local a, b = o.text:match("(%d+)%s*/%s*(%d+)")
                 have, need = tonumber(a), tonumber(b)
             end
-            -- Kill and item objectives are clickable while there are some left to do.
+            -- Kill and item objectives are clickable, finished ones too (to farm more).
             -- An item's mob is found by the hunt: its tooltip lists the item, or its name is in the item's.
             row.item = o.type == "item" or nil
             if row.item then name = QM.ObjectiveText(o.text) end
-            row.mob = (not o.done and name ~= "") and name or nil
+            row.mob = name ~= "" and name or nil
             row.objective = QM.ObjectiveText(o.text)
             row:EnableMouse(row.mob ~= nil)
             local selected
@@ -1861,6 +1846,17 @@ zoneBtn:SetScript("OnEnter", function(self)
 end)
 zoneBtn:SetScript("OnLeave", GameTooltip_Hide)
 
+-- Is this objective (as the Quests panel names it) still open? For "Press Find to go to the next mob".
+function QM.ObjectiveLeft(text)
+    if not text then return false end
+    for _, q in ipairs(ReadQuests(true)) do
+        for _, o in ipairs(q.objectives) do
+            if not o.done and QM.ObjectiveText(o.text) == text then return true end
+        end
+    end
+    return false
+end
+
 local questQueued
 function QueueQuests()
     if questQueued or not quests:IsShown() then return end
@@ -1908,6 +1904,7 @@ local function ClearSearch()
     markedGUID, markedIndex = nil, nil
     questHunt = nil
     pick.guid, pick.adopted, pick.clearAfterCombat, pick.sameTarget = nil, nil, nil, nil
+    pick.found, pick.foundSame, pick.killed = nil, nil, nil
     edit:SetText("")
     edit:ClearFocus()
     picker:Hide()
@@ -1931,8 +1928,8 @@ end)
 ----------------------------------------------------------------------
 local function ApplyLock()
     lockBtn:SetText(db.locked and "Unlock" or "Lock")
-    grip:SetShown(not db.locked)
     qGrip:SetShown(not db.locked)
+    qGripL:SetShown(not db.locked)
 end
 
 lockBtn:SetScript("OnClick", function()
@@ -1940,38 +1937,11 @@ lockBtn:SetScript("OnClick", function()
     ApplyLock()
 end)
 
-grip:SetScript("OnMouseDown", function()
-    if db.locked then return end
-    if InCombatLockdown() then Print("Can't resize during combat.") return end
-    -- Pin by the top-left corner, then resize by exactly how far the mouse
-    -- moves. A click without dragging changes nothing.
-    local left, top = f:GetLeft(), f:GetTop()
-    f:ClearAllPoints()
-    f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
-    local scale = f:GetEffectiveScale()
-    local startX, startY = GetCursorPosition()
-    local startW, startH = f:GetSize()
-    grip:SetScript("OnUpdate", function()
-        local x, y = GetCursorPosition()
-        local w = startW + (x - startX) / scale
-        local h = startH - (y - startY) / scale
-        f:SetSize(math.max(MIN_W, math.min(MAX_W, w)), math.max(MIN_H, math.min(MAX_H, h)))
-    end)
-end)
-grip:SetScript("OnMouseUp", function()
-    grip:SetScript("OnUpdate", nil)
-    db.size = { f:GetWidth(), f:GetHeight() }
-    SavePosition()
-    QueueRefresh()
-end)
-grip:SetScript("OnHide", function() grip:SetScript("OnUpdate", nil) end)
 f:SetScript("OnSizeChanged", function()
     QueueRefresh()
-    FitTitleVersion()
-    ClampQuests() -- the quests panel is never narrower than the window
+    ClampQuests() -- (keeps the panel within its limits)
 end)
-f:SetScript("OnHide", function() picker:Hide(); recent:Hide(); settings:Hide(); ApplyWalk() end)
-f:SetScript("OnShow", ApplyWalk)
+f:SetScript("OnHide", function() picker:Hide(); recent:Hide(); settings:Hide() end)
 
 local function ShowWindow(show)
     if InCombatLockdown() then Print("Can't show/hide during combat.") return end
@@ -2019,9 +1989,11 @@ local events = CreateFrame("Frame")
 for _, e in ipairs({ "ADDON_LOADED",
     "PLAYER_TARGET_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
     "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "RAID_TARGET_UPDATE",
-    "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "UNIT_PET", "PET_BAR_UPDATE", "QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA", "PLAYER_LOGIN", "UPDATE_BINDINGS" }) do
+    "PLAYER_SPECIALIZATION_CHANGED", "SPELLS_CHANGED", "PET_BAR_UPDATE", "QUEST_LOG_UPDATE", "ZONE_CHANGED_NEW_AREA", "PLAYER_LOGIN" }) do
     events:RegisterEvent(e)
 end
+-- your pet only (not party members' pets)
+if events.RegisterUnitEvent then events:RegisterUnitEvent("UNIT_PET", "player") else events:RegisterEvent("UNIT_PET") end
 pcall(events.RegisterEvent, events, "GLOBAL_MOUSE_DOWN") -- click elsewhere closes the drop-down lists
 events:SetScript("OnEvent", function(_, event, arg1, arg2)
     if event == "ADDON_LOADED" then
@@ -2037,19 +2009,17 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
             f:ClearAllPoints()
             f:SetPoint(db.pos[1], UIParent, db.pos[2], db.pos[3], db.pos[4])
         end
-        if db.size then
-            f:SetSize(math.max(MIN_W, math.min(MAX_W, db.size[1])), math.max(MIN_H, math.min(MAX_H, db.size[2])))
-        end
+        db.size = nil -- the window has a fixed size now (older versions saved a dragged size)
+        f:SetSize(DEFAULT_W, DEFAULT_H)
         f:SetShown(db.shown ~= false)
         ApplyLock()
         ApplyMarker()
         ApplySound()
         ApplyExact()
         UpdateSettings()
-        if db.questSize then
-            ClampQuests()
-        end
-        FitTitleVersion()
+        db.questAlign = nil -- (test builds of 1.30.1 kept a side; the panel now spans the window)
+        AlignQuests()
+        ClampQuests()
         if db.questsShown then ShowQuests(true) end
         if db.name then
             local saved = db.name
@@ -2074,6 +2044,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
             and GetTime() - pick.findAt > 0.5
         if GetTime() - pick.findAt > 0.5 then pick.guid = TargetGUID() end
         pick.sameTarget = false -- your Mark pick is no longer the target
+        pick.foundSame = false -- nor the mob Find found
         if lost then pick.ClearPick() end
         CheckTarget()
         UpdateInfo()
@@ -2081,22 +2052,40 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         QueueRefresh()
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" or event == "SPELLS_CHANGED"
         or (event == "UNIT_PET" and arg1 == "player") or event == "PET_BAR_UPDATE" then
+        -- The pet bar updates constantly in combat (cooldowns): catch up once combat ends
+        if event == "PET_BAR_UPDATE" and InCombatLockdown() then pick.petDirty = true return end
         -- New spec, spells or pet: the cast spell and the list follow it
         if settings:IsShown() then RebuildSpellList() end
         UpdateSettings()
         QueueRefresh()
     elseif event == "PLAYER_LOGIN" then
-        ApplyWalk() -- settings like Click-to-Move are loaded by now
-    elseif event == "UPDATE_BINDINGS" then
-        UpdateSettings()
+        -- 1.30.1: the addon no longer touches your settings. Versions before it turned the
+        -- game's Click-to-Move on while the window was open (Walk to target); if one left it
+        -- changed, put back the value you had, once.
+        if charDB and charDB.spells then -- test builds of 1.30.1 could pick a macro; back to None
+            for k, v in pairs(charDB.spells) do
+                if type(v) == "string" and v:find("^#m:") then charDB.spells[k] = nil end
+            end
+        end
+        if db.ctmRestore ~= nil then
+            pcall(SetCVar, "autoInteract", db.ctmRestore)
+            db.ctmRestore = nil
+        end
+        db.walkToTarget = nil
     elseif event == "QUEST_LOG_UPDATE" or event == "ZONE_CHANGED_NEW_AREA" then
         QueueQuests()
+        if pick.killed and status:GetText() == pick.killed then pick.KilledStatus() end
     elseif event == "GLOBAL_MOUSE_DOWN" then
         if recent:IsShown() and not recent:IsMouseOver() and not recentBtn:IsMouseOver() then recent:Hide() end
         if picker:IsShown() and not picker:IsMouseOver() and not markerBtn:IsMouseOver() then picker:Hide() end
     elseif event == "PLAYER_REGEN_DISABLED" then
         listHeader:SetText("Nearby: paused in combat")
     elseif event == "PLAYER_REGEN_ENABLED" then
+        if pick.petDirty then -- pet bar changed during the fight
+            pick.petDirty = nil
+            if settings:IsShown() then RebuildSpellList() end
+            UpdateSettings()
+        end
         if pick.clearAfterCombat then -- a search cleared in combat: the Refresh below updates the button
             pick.clearAfterCombat = nil
             -- the mob you clicked during the fight (its ID may have been hidden then) is ready for Mark
@@ -2178,9 +2167,29 @@ function pick.CheckDead() -- still targeted and dead
     local okD, dead = pcall(UnitIsDead, "target")
     if same and okD and dead and not IsSecret(dead) then pick.ClearPick() end
 end
+-- The mob Find found (or you got another way, matching the search) died while targeted:
+-- "Mob killed." instead of FOUND, and from the Quests panel with more to do, where to go next.
+-- Deselecting it or clicking another mob never counts. Mark picks have their own message.
+function pick.KilledStatus()
+    local more = questHunt and QM.ObjectiveLeft(questHunt.text)
+    local text = more and "Mob killed.\nPress Find to go to the next mob." or "Mob killed."
+    SetStatus(text, 1, 0.95, 0.2)
+    pick.killed = status:GetText()
+end
+function pick.CheckKilled()
+    if not pick.found or not db.name or not UnitExists("target") then return end
+    local tg = TargetGUID()
+    local same = (tg and tg == pick.found) or ((not tg or pick.found == true) and pick.foundSame)
+    local okD, dead = pcall(UnitIsDead, "target")
+    if same and okD and dead and not IsSecret(dead) then
+        pick.found, pick.foundSame = nil, nil
+        pick.KilledStatus()
+    end
+end
 C_Timer.NewTicker(1, function()
     if not db then return end
     pick.CheckDead()
+    pick.CheckKilled()
     HideDeadPortraitMarker()
     if f:IsShown() then UpdateInfo() end -- the info line is only drawn in the window
     Refresh()
@@ -2203,7 +2212,7 @@ local function PrintHelp()
     print("    the next press casts it (the button shows \"Cast <spell>\").")
     print("  Clear: removes the marker, clears the target and resets everything.")
     print("  Marker icon (right of Clear): choose the marker. Skull is the default.")
-    print("  Arrow in the search box: your last 5 searches. Speaker: found sound. Exact: exact match.")
+    print("  Arrow in the search box: your last 5 searches. Speaker: found sound on or off (pick the sound in Settings). Exact: exact match.")
     print("  Under your target in the list: level, rank, type, melee/caster, skinning.")
     print("  Drag the bottom-right corner to resize. The list needs nameplates on.")
 end
@@ -2270,6 +2279,7 @@ SlashCmdList.KOOTSTARGETFINDER = function(msg)
     elseif cmd == "reset" then
         if InCombatLockdown() then Print("Can't move during combat.") return end
         db.pos, db.size, db.questSize = nil, nil, nil
+        AlignQuests()
         ClampQuests()
         f:ClearAllPoints()
         f:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
@@ -2292,7 +2302,31 @@ KootsHub:Register({
     version = VERSION,
     logo = LOGO,
     icon = LOGO,
-    notes = "Type a name, spam-click Find: the closest match is targeted and marked. Clear removes the marker and resets.",
+    notes = "Find a mob by name, target it and mark it.",
+    details = { -- shown on this addon's page under Koot's Addons
+        { "Find", {
+            "Type all or part of a mob's name, then click Find.",
+            "Each click targets the closest match and puts your marker on it.",
+            "Keep clicking to move to the next closest one." } },
+        { "Mark", {
+            "Click a mob yourself and the Find button turns into Mark.",
+            "Mark puts your marker on it, pings it (if Ping is on) and makes its name the search, so the window shows what you found.",
+            "With a cast spell set, the button then reads \"Cast <spell>\" or \"Pet: Attack + <ability>\", and the next press casts it.",
+            "The marker button at the end of the row picks your marker (Skull by default). The arrow in the search box lists your last 5 searches.",
+            "When your marked mob dies, the search clears, ready for your next pick." } },
+        { "Clear", {
+            "Removes your marker, clears your target and resets the search. Your marker choice stays." } },
+        { "Quests (the ! icon)", {
+            "Click an objective to search for its mob. This zone shows only this zone's quests and your class quests.",
+            "After a kill: \"Mob killed.\" From a quest with more to do: \"Press Find to go to the next mob.\"" } },
+        { "Settings (the gear icon)", {
+            "Cast my spell on Find: pick one of your offensive spells or your pet's ability. The spell icon next to Clear turns casting on or off; right-click it to change the spell.",
+            "Found sound, Ping the mob when Find targets it (the Attack ping), and background opacity." } },
+        { "Good to know", {
+            "Works best with nameplates on. Without them, only the start of a name works.",
+            "The game locks the button's action during combat. It catches up when combat ends.",
+            "Never changes your game settings or keybindings." } },
+    },
     slash = { "/tfind  show or hide the window", "/tfind <name>  search", "/tfind settings  open settings", "/tfind help  every command" },
     onClick = function() ShowWindow(not f:IsShown()) end,
     onSettings = OpenSettingsWindow,
