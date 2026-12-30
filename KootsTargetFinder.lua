@@ -379,6 +379,30 @@ local questHunt  -- { text = objective without the count, label = shown name, re
 local SetSearch  -- defined under Search
 local QM = {}    -- quest matching helpers (one table: the file is near Lua's 200-locals limit)
 
+-- A scroll list's bar (arrows and thumb) shows only when there is something to scroll.
+function QM.AutoScrollBar(sf)
+    local bar = rawget(sf, "ScrollBar") -- the template's parentKey (a field on the frame itself)
+    if type(bar) ~= "table" then
+        local name = sf.GetName and sf:GetName()
+        bar = type(name) == "string" and _G[name .. "ScrollBar"] or nil
+    end
+    if type(bar) ~= "table" and sf.GetChildren then
+        for _, c in ipairs({ sf:GetChildren() }) do
+            if c.GetObjectType and c:GetObjectType() == "Slider" then bar = c break end
+        end
+    end
+    if type(bar) ~= "table" or type(bar.SetShown) ~= "function" then return end
+    local function check()
+        local r = tonumber(sf:GetVerticalScrollRange()) or 0
+        bar:SetShown(r > 1)
+        if r <= 1 and (tonumber(sf:GetVerticalScroll()) or 0) > 0 then sf:SetVerticalScroll(0) end
+    end
+    sf:HookScript("OnScrollRangeChanged", check)
+    sf:HookScript("OnSizeChanged", check)
+    sf:HookScript("OnShow", check)
+    check()
+end
+
 -- Lowercase, no counts, no brackets or dashes, single spaces
 function QM.Norm(s)
     s = s:lower():gsub("%d+%s*/%s*%d+", " "):gsub("[%(%)%[%]:%-]", " ")
@@ -1228,6 +1252,9 @@ local sTitle = settings:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 sTitle:SetPoint("TOPLEFT", 10, -9)
 sTitle:SetText("Settings")
 sTitle:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
+sTitle.ver = settings:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall") -- the version, next to the title
+sTitle.ver:SetPoint("LEFT", sTitle, "RIGHT", 6, 0)
+sTitle.ver:SetText("v" .. VERSION)
 local sClose = CreateFrame("Button", nil, settings, "UIPanelCloseButton")
 sClose:SetPoint("TOPRIGHT", -2, -2)
 sClose:SetScript("OnClick", function() settings:Hide() end)
@@ -1272,6 +1299,7 @@ scroll:SetPoint("BOTTOMRIGHT", -30, 162)
 local content = CreateFrame("Frame", nil, scroll)
 content:SetSize(196, 1)
 scroll:SetScrollChild(content)
+QM.AutoScrollBar(scroll)
 settings:SetScript("OnSizeChanged", function(self) content:SetWidth(math.max(1, self:GetWidth() - 44)) end)
 local spellRows = {}
 
@@ -1569,11 +1597,34 @@ qDivider:SetHeight(1)
 qDivider:SetPoint("TOPLEFT", 8, -27)
 qDivider:SetPoint("TOPRIGHT", -8, -27)
 qDivider:SetColorTexture(GOLD[1], GOLD[2], GOLD[3], 0.5)
+-- Search box: filters the list by quest name, through the whole quest log while it has text
+local qSearch = CreateFrame("EditBox", "KootsTargetFinderQuestSearch", quests, "BackdropTemplate")
+QM.qSearch = qSearch -- the rows (built later) release its focus when clicked
+qSearch:SetHeight(18)
+qSearch:SetPoint("TOPLEFT", 8, -29)
+qSearch:SetPoint("TOPRIGHT", -28, -29) -- stops where the list does: the scroll bar's column (its arrows) stays clear of the box and its X
+qSearch:SetAutoFocus(false)
+qSearch:SetFontObject(GameFontHighlightSmall)
+qSearch:SetTextInsets(6, 20, 0, 0)
+qSearch:SetMaxLetters(60)
+qSearch:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+qSearch:SetBackdropColor(0.05, 0.05, 0.07, 0.9)
+qSearch:SetBackdropBorderColor(0.35, 0.35, 0.35, 1)
+qSearch.hint = qSearch:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+qSearch.hint:SetPoint("LEFT", 6, 0)
+qSearch.hint:SetText("Search quests")
+qSearch.clear = CreateFrame("Button", nil, qSearch)
+qSearch.clear:SetSize(14, 14)
+qSearch.clear:SetPoint("RIGHT", -3, 0)
+qSearch.clear:SetNormalTexture("Interface\\Buttons\\UI-StopButton")
+qSearch.clear:SetHighlightTexture("Interface\\Buttons\\UI-StopButton")
+qSearch.clear:GetHighlightTexture():SetAlpha(0.5)
+qSearch.clear:Hide()
 local qHint = quests:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-qHint:SetPoint("TOPLEFT", 10, -32)
+qHint:SetPoint("TOPLEFT", 12, -52)
 qHint:SetPoint("RIGHT", -10, 0)
 qHint:SetJustifyH("LEFT")
-qHint:SetText("Click an objective to search for its mob.")
+qHint:SetText("")
 
 local qScroll = CreateFrame("ScrollFrame", nil, quests, "UIPanelScrollFrameTemplate")
 qScroll:SetPoint("TOPLEFT", 8, -48)
@@ -1581,6 +1632,7 @@ qScroll:SetPoint("BOTTOMRIGHT", -28, 22)
 local qContent = CreateFrame("Frame", nil, qScroll)
 qContent:SetSize(210, 1)
 qScroll:SetScrollChild(qContent)
+QM.AutoScrollBar(qScroll)
 quests:SetScript("OnSizeChanged", function(self) qContent:SetWidth(math.max(1, self:GetWidth() - 36)) end)
 
 local questLines = 0 -- lines in the list right now
@@ -1672,7 +1724,7 @@ local function ReadQuests(allZones)
     local okC, cls = pcall(UnitClass, "player")
     cls = (okC and type(cls) == "string" and not IsSecret(cls)) and cls:lower() or ""
     local heading -- zone heading the next quests sit under
-    local function add(title, zone, objectives)
+    local function add(title, zone, objectives, qid, logIndex)
         local kills, left = {}, false
         for _, o in ipairs(objectives) do
             if (o.type == "monster" or o.type == "item") and o.text and o.text ~= "" then
@@ -1682,7 +1734,7 @@ local function ReadQuests(allZones)
         end
         if #kills == 0 then return end -- no kill or item objectives: nothing to find
         if zoneOnly and zone and here ~= "" and zone:lower() ~= here and (cls == "" or zone:lower() ~= cls) then return end
-        list[#list + 1] = { title = title, objectives = kills, done = not left }
+        list[#list + 1] = { title = title, objectives = kills, done = not left, qid = qid, logIndex = logIndex }
     end
     if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetQuestObjectives then
         for i = 1, C_QuestLog.GetNumQuestLogEntries() do
@@ -1695,7 +1747,7 @@ local function ReadQuests(allZones)
                     objectives[#objectives + 1] = { text = o.text, type = o.type, done = o.finished,
                         have = o.numFulfilled, need = o.numRequired }
                 end
-                add(info.title, heading, objectives)
+                add(info.title, heading, objectives, info.questID, i)
             end
         end
     elseif GetNumQuestLogEntries then -- older quest log functions
@@ -1709,7 +1761,7 @@ local function ReadQuests(allZones)
                     local text, otype, done = GetQuestLogLeaderBoard(j, i)
                     objectives[#objectives + 1] = { text = text, type = otype, done = done }
                 end
-                add(title, heading, objectives)
+                add(title, heading, objectives, nil, i)
             end
         end
     end
@@ -1742,6 +1794,13 @@ local function QuestRow(i)
     row.count = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     row.count:SetPoint("RIGHT", -2, 0)
     row:SetScript("OnEnter", function(self)
+        if self.quest then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine(self.quest.title)
+            GameTooltip:AddLine("With the chat box open, click to link this quest in chat.", 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+            return
+        end
         if not self.mob then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:AddLine(self.mob)
@@ -1751,6 +1810,8 @@ local function QuestRow(i)
     end)
     row:SetScript("OnLeave", GameTooltip_Hide)
     row:SetScript("OnClick", function(self)
+        if QM.qSearch then QM.qSearch:ClearFocus() end -- typing done: your keys move you again
+        if self.quest then QM.LinkQuest(self.quest) return end
         if not self.mob then return end
         -- item named after its owner ("Ataeric's Staff"): search the owner's name right away
         local owner = self.item and QM.Possessive(self.objective)
@@ -1767,14 +1828,22 @@ end
 
 function RefreshQuests()
     if not quests:IsShown() then return end
-    local list = ReadQuests()
+    local find = QM.SearchText()
+    local list = ReadQuests(find ~= "") -- while searching, the whole log
+    if find ~= "" then
+        local hits = {}
+        for _, q in ipairs(list) do
+            if type(q.title) == "string" and q.title:lower():find(find, 1, true) then hits[#hits + 1] = q end
+        end
+        list = hits
+    end
     local n = 0
     local current = db.name and db.name:lower()
     for _, q in ipairs(list) do
         n = n + 1
         local row = QuestRow(n)
-        row.mob, row.objective, row.item = nil, nil, nil
-        row:EnableMouse(false)
+        row.mob, row.objective, row.item, row.quest = nil, nil, nil, q
+        row:EnableMouse(true) -- the quest name links in chat
         row.sel:Hide()
         row.text:SetPoint("LEFT", 4, 0)
         row.text:SetText((q.done and "|TInterface\\RaidFrame\\ReadyCheck-Ready:12|t " or "") .. q.title)
@@ -1784,6 +1853,7 @@ function RefreshQuests()
         for _, o in ipairs(q.objectives) do
             n = n + 1
             row = QuestRow(n)
+            row.quest = nil
             local name = ObjectiveName(o.text)
             local have, need = o.have, o.need
             if not (have and need) then
@@ -1815,9 +1885,15 @@ function RefreshQuests()
     qContent:SetHeight(math.max(1, n * QUEST_ROW_H))
     questLines = n
     ClampQuests()
-    if #list > 0 then qHint:SetText("Click an objective to search for its mob.")
+    if #list > 0 then qHint:SetText("")
+    elseif find ~= "" then qHint:SetText("No kill or collect quest matches \"" .. qSearch:GetText() .. "\".")
     elseif db.questZoneOnly ~= false and ZoneName() ~= "" then qHint:SetText("No kill or collect quests in " .. ZoneName() .. ".")
     else qHint:SetText("No kill or collect quests in your log.") end
+    if #list == 0 then -- room for the message
+        qContent:SetHeight(QUEST_ROW_H)
+        questLines = 1
+        ClampQuests()
+    end
 end
 
 local function ApplyZoneBtn()
@@ -1845,6 +1921,45 @@ zoneBtn:SetScript("OnEnter", function(self)
     GameTooltip:Show()
 end)
 zoneBtn:SetScript("OnLeave", GameTooltip_Hide)
+
+-- The search box's text, trimmed and lower case ("" when empty)
+function QM.SearchText()
+    local t = qSearch:GetText() or ""
+    return (t:gsub("^%s+", ""):gsub("%s+$", "")):lower()
+end
+local function SearchChanged()
+    local has = (qSearch:GetText() or "") ~= ""
+    qSearch.hint:SetShown(not has)
+    qSearch.clear:SetShown(has)
+    qScroll:SetVerticalScroll(0)
+    RefreshQuests()
+end
+qSearch:SetScript("OnTextChanged", SearchChanged)
+qSearch:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+qSearch:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+qSearch:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1) end)
+qSearch:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(0.35, 0.35, 0.35, 1) end)
+qSearch.clear:SetScript("OnClick", function() qSearch:SetText("") qSearch:ClearFocus() end)
+quests:HookScript("OnHide", function() if (qSearch:GetText() or "") ~= "" then qSearch:SetText("") end qSearch:ClearFocus() end)
+
+-- Put a quest's clickable link in the open chat box (the game's Shift-click way). Chat closed: nothing.
+function QM.LinkQuest(q)
+    if not (ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()) or not ChatEdit_InsertLink then return false end
+    local link
+    if q.qid and GetQuestLink then
+        local ok, l = pcall(GetQuestLink, q.qid)
+        if ok and type(l) == "string" and l ~= "" and not IsSecret(l) then link = l end
+    end
+    if not link and q.qid and C_QuestLog and C_QuestLog.GetQuestLink then
+        local ok, l = pcall(C_QuestLog.GetQuestLink, q.qid)
+        if ok and type(l) == "string" and l ~= "" and not IsSecret(l) then link = l end
+    end
+    if not link and q.logIndex and GetQuestLink and not q.qid then -- older quest log: by log line
+        local ok, l = pcall(GetQuestLink, q.logIndex)
+        if ok and type(l) == "string" and l ~= "" and not IsSecret(l) then link = l end
+    end
+    return ChatEdit_InsertLink(link or q.title) and true or false
+end
 
 -- Is this objective (as the Quests panel names it) still open? For "Press Find to go to the next mob".
 function QM.ObjectiveLeft(text)
@@ -2318,6 +2433,8 @@ KootsHub:Register({
             "Removes your marker, clears your target and resets the search. Your marker choice stays." } },
         { "Quests (the ! icon)", {
             "Click an objective to search for its mob. This zone shows only this zone's quests and your class quests.",
+            "Type in the search box to find a quest by name, in any zone.",
+            "With the chat box open, click a quest's name to link it in chat.",
             "After a kill: \"Mob killed.\" From a quest with more to do: \"Press Find to go to the next mob.\"" } },
         { "Settings (the gear icon)", {
             "Cast my spell on Find: pick one of your offensive spells or your pet's ability. The spell icon next to Clear turns casting on or off; right-click it to change the spell.",

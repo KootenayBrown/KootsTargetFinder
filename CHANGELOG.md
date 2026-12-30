@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.31.0
+
+Changes for v1.31.0
+- Quests panel search: type in the new search box to find a quest by name in your whole quest log, any zone. The X or closing the panel clears it.
+- Quest links in chat: with the chat box open, click a quest's name in the Quests panel to put its clickable link in chat.
+- Tidier panels: scroll bars show only when a list is longer than its panel, and Settings shows the addon's version next to its title.
+
 ## 1.30.1
 
 Changes

@@ -67,6 +67,8 @@ Open it with the **!** icon (bottom right) or `/tfind quests`.
 
 - Lists the kill and collect objectives of your quests, with live progress. **This zone** shows only this zone's quests and your class quests; click it for all zones.
 - Click an objective to search for its mob, then press Find. An item named after its owner (Ataeric's Staff) searches for that mob, even when the quest misspells the name. Other items say "Looking for the mob that drops ..." until one is in view.
+- **Search:** type in the Search quests box at the top to find a quest by name. While it has text it looks through your whole quest log, any zone. The X, or closing the panel, clears it.
+- **Link in chat:** with the chat box open, click a quest's name to put its clickable quest link in chat.
 - Quests still in progress are at the top. Finished quests stay in the list, green with a check, below them, until you turn them in. Finished objectives can still be clicked to farm more.
 - The panel sits under the window at the same width. Drag either bottom corner to make it taller, up to twice the window's height and never past the bottom of the screen. Scroll with the mouse wheel for the rest.
 
